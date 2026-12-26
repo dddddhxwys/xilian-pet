@@ -43,7 +43,7 @@ Electron 透明置顶窗（显示器）→ IPC → Live2D 渲染端；另有操�
 - **不许订阅 waterfall 事件却不 `return next()`**：`tools/pre-execute` 漏 `next()` 曾让
   **整个 profile 的每次工具调用全废**，重启 DSH 也不恢复。
 - **改 profile patch 前先备份**；**拒绝 `!!js`**（= 配置期代码执行）。
-- **素材与署名不许动**：`LICENSE`（必须纯 MIT 正文）、`NOTICE.md`（模型作者 @是依七哒 的署名必须保留）。
+- **素材与署名不许动**：`LICENSE`（MITNC-1.0 正文，由用户指定）、`NOTICE.md`（模型作者 @是依七哒 的署名必须保留）。
   入库的第三方素材只有两处：`assets/live2d/Cyrene/` 与 `packages/pet-plugin/icon.webp`
   （后者是**社区图、作者不明**，不许说成"自绘/原创/官方原画"）。
   **派生素材**（来源是上面这些素材，做了裁切/缩放）另有两处：`renderer/assets/question-mark.png`、

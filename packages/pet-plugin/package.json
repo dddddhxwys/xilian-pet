@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "private": true,
   "type": "module",
-  "license": "MIT",
+  "license": "LicenseRef-MITNC-1.0",
   "description": "昔涟桌宠 Host 插件：会话事件 → 桌宠状态，经同源 SSE 推送，并提供反向操控入口",
   "meta": {
     "title": "昔涟桌宠",

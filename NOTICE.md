@@ -18,11 +18,11 @@
 > **用途**：DSH 桌面宠物的角色形象
 > **本作品不含任何收费、带货、广告等商业行为。**
 
-模型文件（`assets/live2d/Cyrene/`）经作者授权随仓库分发，权利归原作者所有，不适用 MIT 许可；使用时请保留署名并注明用途，不得收费或用于商业场景。
+模型文件（`assets/live2d/Cyrene/`）经作者授权随仓库分发，权利归原作者所有，不适用 MITNC-1.0 许可；使用时请保留署名并注明用途，不得收费或用于商业场景。
 
 ## 授权范围与素材清单
 
-本项目的原创代码与文档依 **MIT** 许可发布，全文见 [`LICENSE`](LICENSE)。角色形象及以下第三方 / 同人衍生素材不适用 MIT 许可，权利归各自所有者：
+本项目的原创代码与文档依 **MIT + NO CLAUDE（MITNC-1.0）** 许可发布，全文见 [`LICENSE`](LICENSE)。角色形象及以下第三方 / 同人衍生素材不适用 MITNC-1.0 许可，权利归各自所有者：
 
 | 素材 | 路径 | 来源与说明 |
 |---|---|---|
@@ -32,6 +32,6 @@
 | 镜像右键问号 | `packages/pet-shell/renderer/assets/question-mark.png` | 从 Live2D 模型贴图裁切的派生图标，授权同模型 |
 | 伴生主题封面分层图 | `packages/pet-theme/assets/*.png`（5 张） | 取材自《崩坏：星穹铁道》已公开《如我所书》封面截图，去透视分层用于主题开场页；权利归米哈游 |
 | 伴生主题扉页插画 | `packages/pet-theme/assets/letter-portrait.webp` | 作者使用 GPT 图像生成制作的「昔涟」水彩扉页插画；底层角色形象权利归米哈游 |
-| 气泡羽毛笔 | `packages/pet-shell/renderer/assets/bubble-quill.png` | 本项目自制素材（适用 MIT） |
+| 气泡羽毛笔 | `packages/pet-shell/renderer/assets/bubble-quill.png` | 本项目自制素材（适用 MITNC-1.0） |
 
-简而言之：**代码和文档按 MIT 自由使用，角色与第三方素材仅限个人非商业用途**。再分发时请一并保留 `LICENSE` 与本文件。
+简而言之：**代码和文档按 MITNC-1.0 自由使用（不含 Anthropic / Claude 相关方），角色与第三方素材仅限个人非商业用途**。再分发时请一并保留 `LICENSE` 与本文件。

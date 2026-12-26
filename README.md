@@ -4,7 +4,7 @@
 跟随 DSH（以及 Codex / Antigravity）的会话状态冒泡提示、支持分区互动与桌面端授权审批，并附带「忆晶珍珠 / δ-me13」亮暗双模 DSH 伴生主题。
 
 - **下载与安装指南**：[GitHub Releases](https://github.com/dddddhxwys/xilian-pet/releases) · [在线介绍页](https://dddddhxwys.github.io/xilian-pet/)
-- **版权与素材说明**：[NOTICE.md](NOTICE.md) · 代码与文档依 [`LICENSE`](LICENSE)（MIT）开源
+- **版权与素材说明**：[NOTICE.md](NOTICE.md) · 代码与文档依 [`LICENSE`](LICENSE)（MITNC-1.0 / MIT + NO CLAUDE）发布
 
 ---
 
@@ -88,5 +88,5 @@ node tools/publish-release.mjs
 
 ## 6. 许可证与声明
 
-本项目原创代码与文档依 **MIT** 许可发布，见 [`LICENSE`](LICENSE)。
-Live2D 模型（B站 @是依七哒 授权）、角色形象与相关衍生素材不适用 MIT 许可，仅限个人非商业使用，详见 [NOTICE.md](NOTICE.md)。
+本项目原创代码与文档依 **MIT + NO CLAUDE（MITNC-1.0）** 许可发布，见 [`LICENSE`](LICENSE)。
+Live2D 模型（B站 @是依七哒 授权）、角色形象与相关衍生素材不适用 MITNC-1.0 许可，仅限个人非商业使用，详见 [NOTICE.md](NOTICE.md)。
