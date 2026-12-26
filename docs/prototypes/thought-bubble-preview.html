@@ -1,0 +1,621 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>昔涟桌宠 · 侧边工作气泡 3 套高审美预览</title>
+    <style>
+      :root {
+        --stage-bg: radial-gradient(circle at 22% 18%, #1f1b2c 0%, #121119 58%, #0b0b10 100%);
+        --stage-card: rgba(255, 255, 255, 0.04);
+        --stage-border: rgba(255, 255, 255, 0.09);
+        --stage-text: #f3eff7;
+        --stage-sub: #a59eb3;
+        --bar-bg: rgba(18, 17, 25, 0.84);
+        --accent: #e889a6;
+        --accent-strong: #de7c9c;
+        --violet: #a98bd8;
+      }
+
+      body[data-wall="light"] {
+        --stage-bg: radial-gradient(circle at 20% 15%, #f9eff5 0%, #ece7f2 52%, #e2e6f0 100%);
+        --stage-card: rgba(255, 255, 255, 0.52);
+        --stage-border: rgba(39, 35, 44, 0.08);
+        --stage-text: #27232c;
+        --stage-sub: #696275;
+        --bar-bg: rgba(255, 255, 255, 0.82);
+      }
+
+      * {
+        margin: 0;
+        padding: 0;
+        box-sizing: border-box;
+      }
+
+      body {
+        min-height: 100vh;
+        background: var(--stage-bg);
+        color: var(--stage-text);
+        font-family: "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+        -webkit-font-smoothing: antialiased;
+        transition: background 220ms ease, color 220ms ease;
+      }
+
+      .bar {
+        position: sticky;
+        top: 0;
+        z-index: 40;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 12px 26px;
+        background: var(--bar-bg);
+        backdrop-filter: blur(14px);
+        border-bottom: 1px solid var(--stage-border);
+      }
+      .bar h1 {
+        font-size: 15px;
+        font-weight: 700;
+      }
+      .bar p {
+        font-size: 12px;
+        color: var(--stage-sub);
+        margin-top: 2px;
+      }
+      .controls {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+      }
+      .seg {
+        display: inline-flex;
+        padding: 2px;
+        border-radius: 7px;
+        background: rgba(130, 122, 148, 0.14);
+        border: 1px solid var(--stage-border);
+      }
+      .seg button {
+        border: 0;
+        background: transparent;
+        color: var(--stage-sub);
+        font: inherit;
+        font-size: 12px;
+        padding: 5px 10px;
+        border-radius: 5px;
+        cursor: pointer;
+      }
+      .seg button.active {
+        background: #fff;
+        color: #27232c;
+        font-weight: 600;
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+      }
+
+      main {
+        max-width: 1260px;
+        margin: 0 auto;
+        padding: 28px 26px 56px;
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+        gap: 24px;
+      }
+
+      .card {
+        border-radius: 14px;
+        background: var(--stage-card);
+        border: 1px solid var(--stage-border);
+        padding: 18px 20px 22px;
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+      }
+      .card-hd {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .card-hd h2 {
+        font-size: 14.5px;
+        font-weight: 700;
+        display: flex;
+        align-items: center;
+        gap: 7px;
+      }
+      .tag {
+        font-size: 10.5px;
+        font-weight: 600;
+        padding: 2px 6px;
+        border-radius: 4px;
+        background: rgba(232, 137, 166, 0.16);
+        color: #f2a3bc;
+        border: 1px solid rgba(232, 137, 166, 0.35);
+      }
+      body[data-wall="light"] .tag {
+        color: #cf6789;
+      }
+      .card-desc {
+        font-size: 12px;
+        line-height: 1.55;
+        color: var(--stage-sub);
+      }
+
+      /* 模拟桌宠与侧边气泡的真实相对位置舞台 */
+      .stage {
+        position: relative;
+        height: 220px;
+        border-radius: 11px;
+        border: 1px dashed var(--stage-border);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 12px;
+        overflow: hidden;
+      }
+      .stage[data-side="right"] {
+        flex-direction: row-reverse;
+      }
+
+      .pet-ref {
+        position: relative;
+        width: 118px;
+        height: 118px;
+        display: grid;
+        place-items: center;
+        flex: none;
+        transform: translateY(16px);
+      }
+      .pet-ref img {
+        width: 104px;
+        height: 104px;
+        border-radius: 26px;
+        object-fit: cover;
+        filter: drop-shadow(0 8px 18px rgba(0, 0, 0, 0.25));
+      }
+      .pet-ref span {
+        position: absolute;
+        bottom: -14px;
+        font-size: 10.5px;
+        color: var(--stage-sub);
+      }
+
+      .bubble-anchor {
+        transform: translateY(-22px);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+
+      /* 通用无框应用图标 */
+      .app-ico {
+        position: relative;
+        width: 26px;
+        height: 26px;
+        display: grid;
+        place-items: center;
+        flex: none;
+      }
+      .app-ico svg {
+        width: 24px;
+        height: 24px;
+        display: block;
+        filter: drop-shadow(0 1px 2px rgba(34, 24, 48, 0.16));
+      }
+      .cnt-badge {
+        position: absolute;
+        top: -5px;
+        right: -5px;
+        min-width: 14px;
+        height: 14px;
+        padding: 0 3px;
+        border-radius: 999px;
+        background: linear-gradient(135deg, #f095b3, #dc7495);
+        color: #fff;
+        font-size: 9px;
+        font-weight: 700;
+        line-height: 14px;
+        text-align: center;
+        box-shadow: 0 1px 4px rgba(220, 116, 149, 0.45);
+      }
+
+      /* 单 Agent 时的漫画思考波浪点（让单图标也拥有优雅的横向舒展比例与思考灵气） */
+      .think-dots {
+        display: inline-flex;
+        align-items: center;
+        gap: 3.5px;
+        padding: 0 2px 0 1px;
+      }
+      .think-dots i {
+        width: 4.5px;
+        height: 4.5px;
+        border-radius: 50%;
+        background: #e889a6;
+        opacity: 0.45;
+        animation: dotWave 1.4s ease-in-out infinite;
+      }
+      .think-dots i:nth-child(2) {
+        animation-delay: 0.2s;
+        background: #c896dc;
+      }
+      .think-dots i:nth-child(3) {
+        animation-delay: 0.4s;
+        background: #a98bd8;
+      }
+      @keyframes dotWave {
+        0%, 60%, 100% {
+          transform: translateY(0);
+          opacity: 0.42;
+        }
+        30% {
+          transform: translateY(-3.5px);
+          opacity: 1;
+        }
+      }
+
+      /* =====================================================================
+         方案 1：琉璃记忆水泡（Iridescent Memory Bubble）
+         ===================================================================== */
+      .b1-wrap {
+        position: relative;
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 9px 14px;
+        border-radius: 999px;
+        background:
+          radial-gradient(circle at 26% 18%, rgba(255, 255, 255, 0.94) 0%, rgba(255, 245, 251, 0.72) 45%, rgba(228, 214, 252, 0.52) 100%);
+        backdrop-filter: blur(10px);
+        border: 1px solid rgba(255, 255, 255, 0.72);
+        box-shadow:
+          0 8px 22px rgba(30, 18, 52, 0.2),
+          0 0 0 1px rgba(232, 137, 166, 0.28),
+          inset 0 2px 6px rgba(255, 255, 255, 0.9),
+          inset 0 -4px 10px rgba(186, 152, 232, 0.28);
+        animation: floatMain 3.4s ease-in-out infinite;
+      }
+      /* 晶莹月牙高光 */
+      .b1-wrap::before {
+        content: "";
+        position: absolute;
+        top: 3px;
+        left: 14px;
+        width: 22px;
+        height: 6px;
+        border-radius: 50%;
+        background: linear-gradient(180deg, rgba(255, 255, 255, 0.95), rgba(255, 255, 255, 0));
+        transform: rotate(-10deg);
+        pointer-events: none;
+      }
+      /* 外围柔和樱粉淡紫呼吸光圈 */
+      .b1-ring {
+        position: absolute;
+        inset: -3.5px;
+        border-radius: inherit;
+        border: 1px solid rgba(232, 137, 166, 0.36);
+        box-shadow: 0 0 12px rgba(232, 137, 166, 0.22);
+        pointer-events: none;
+      }
+
+      .b1-dot {
+        position: absolute;
+        border-radius: 50%;
+        background: radial-gradient(circle at 30% 28%, rgba(255, 255, 255, 0.95) 0%, rgba(244, 224, 248, 0.65) 100%);
+        border: 1px solid rgba(255, 255, 255, 0.78);
+        box-shadow: 0 2px 8px rgba(30, 18, 52, 0.18), 0 0 0 1px rgba(232, 137, 166, 0.25);
+      }
+      .b1-dot.lg {
+        width: 11px;
+        height: 11px;
+        bottom: -2px;
+        animation: floatMain 3.4s ease-in-out 0.35s infinite;
+      }
+      .b1-dot.sm {
+        width: 6px;
+        height: 6px;
+        bottom: -10px;
+        animation: floatMain 3.4s ease-in-out 0.7s infinite;
+      }
+      .stage[data-side="left"] .b1-dot.lg { right: -10px; }
+      .stage[data-side="left"] .b1-dot.sm { right: -18px; }
+      .stage[data-side="right"] .b1-dot.lg { left: -10px; }
+      .stage[data-side="right"] .b1-dot.sm { left: -18px; }
+
+      /* =====================================================================
+         方案 2：真·漫画蓬松云朵（无缝 SVG 多瓣云轮廓）
+         ===================================================================== */
+      .b2-wrap {
+        position: relative;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        animation: floatMain 3.6s ease-in-out infinite;
+      }
+      .b2-svg {
+        display: block;
+        overflow: visible;
+        filter: drop-shadow(0 6px 14px rgba(28, 20, 42, 0.18));
+      }
+      .b2-icons {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        padding-top: 2px;
+      }
+      .b2-dot {
+        position: absolute;
+        border-radius: 50%;
+        background: linear-gradient(160deg, #ffffff 0%, #fff4f8 100%);
+        border: 1.4px solid rgba(232, 137, 166, 0.42);
+        box-shadow: 0 3px 8px rgba(28, 20, 42, 0.16);
+      }
+      .b2-dot.lg {
+        width: 10px;
+        height: 10px;
+        bottom: 1px;
+        animation: floatMain 3.6s ease-in-out 0.3s infinite;
+      }
+      .b2-dot.sm {
+        width: 6px;
+        height: 6px;
+        bottom: -7px;
+        animation: floatMain 3.6s ease-in-out 0.65s infinite;
+      }
+      .stage[data-side="left"] .b2-dot.lg { right: -6px; }
+      .stage[data-side="left"] .b2-dot.sm { right: -15px; }
+      .stage[data-side="right"] .b2-dot.lg { left: -6px; }
+      .stage[data-side="right"] .b2-dot.sm { left: -15px; }
+
+      /* =====================================================================
+         方案 3：星环思维印记（Astral Halo Signet）
+         ===================================================================== */
+      .b3-wrap {
+        position: relative;
+        display: inline-flex;
+        align-items: center;
+        gap: 9px;
+        padding: 9px 11px;
+        border-radius: 999px;
+        background: rgba(255, 250, 253, 0.22);
+        backdrop-filter: blur(12px);
+        border: 1px solid rgba(242, 163, 188, 0.42);
+        box-shadow:
+          0 6px 20px rgba(20, 12, 36, 0.22),
+          inset 0 1px 0 rgba(255, 255, 255, 0.55);
+        animation: floatMain 3.8s ease-in-out infinite;
+      }
+      body[data-wall="light"] .b3-wrap {
+        background: rgba(255, 255, 255, 0.65);
+        box-shadow:
+          0 6px 18px rgba(46, 42, 51, 0.1),
+          inset 0 1px 0 rgba(255, 255, 255, 0.9);
+      }
+      /* 外星轨（舒展横向微光细线 + 边角流光微粒） */
+      .b3-orbit {
+        position: absolute;
+        inset: -5px;
+        border-radius: inherit;
+        border: 1px solid rgba(242, 163, 188, 0.34);
+        box-shadow: 0 0 10px rgba(232, 137, 166, 0.16);
+        pointer-events: none;
+      }
+      .b3-orbit::after {
+        content: "";
+        position: absolute;
+        top: -2.5px;
+        left: 50%;
+        width: 5px;
+        height: 5px;
+        margin-left: -2.5px;
+        border-radius: 50%;
+        background: #ffd7e6;
+        box-shadow: 0 0 8px 2px rgba(232, 137, 166, 0.85);
+      }
+      /* 角落闪烁四角星芒 */
+      .b3-star {
+        position: absolute;
+        color: #f6b6cc;
+        font-size: 11px;
+        line-height: 1;
+        filter: drop-shadow(0 0 4px rgba(232, 137, 166, 0.7));
+        animation: twinkle 2.2s ease-in-out infinite;
+        pointer-events: none;
+      }
+      .b3-star.s1 { top: -8px; right: -4px; }
+      .b3-star.s2 { bottom: -6px; left: -6px; font-size: 8px; animation-delay: 1.1s; color: #cdb6f5; }
+
+      @keyframes floatMain {
+        0%, 100% { transform: translateY(0); }
+        50% { transform: translateY(-3px); }
+      }
+      @keyframes spinSlow {
+        to { transform: rotate(360deg); }
+      }
+      @keyframes twinkle {
+        0%, 100% { opacity: 0.35; transform: scale(0.85); }
+        50% { opacity: 1; transform: scale(1.15); }
+      }
+    </style>
+  </head>
+  <body data-wall="dark">
+    <header class="bar">
+      <div>
+        <h1>侧边工作 Agent 气泡 · 3 套灵动方案预览</h1>
+        <p>彻底移除内部套娃白方块，支持切换图标数量、停靠侧与深/浅壁纸对比</p>
+      </div>
+      <div class="controls">
+        <div class="seg" id="cntSwitch">
+          <button type="button" class="active" data-cnt="1">1 个 Agent</button>
+          <button type="button" data-cnt="2">2 个 Agent</button>
+          <button type="button" data-cnt="3">3 个 Agent</button>
+        </div>
+        <div class="seg" id="sideSwitch">
+          <button type="button" class="active" data-side="left">昔涟左侧</button>
+          <button type="button" data-side="right">昔涟右侧</button>
+        </div>
+        <div class="seg" id="wallSwitch">
+          <button type="button" class="active" data-wall="dark">深色桌面</button>
+          <button type="button" data-wall="light">浅色桌面</button>
+        </div>
+      </div>
+    </header>
+
+    <main>
+      <!-- 方案 1：琉璃记忆水泡 -->
+      <article class="card">
+        <div class="card-hd">
+          <h2>方案 1 · 琉璃记忆水泡 <span class="tag">推荐</span></h2>
+        </div>
+        <p class="card-desc">
+          半透明珍珠琉璃水泡 + 左上角晶莹月牙高光 + 缓慢旋转的樱粉细光弧。两颗随行小水泡相位错开轻轻浮动，像从昔涟身边飘出的记忆泡泡。
+        </p>
+        <div class="stage" data-side="left" data-stage>
+          <div class="bubble-anchor" id="slot1"></div>
+          <div class="pet-ref">
+            <img src="../assets/icon.webp" alt="昔涟" />
+            <span>昔涟位置示意</span>
+          </div>
+        </div>
+      </article>
+
+      <!-- 方案 2：真·漫画蓬松云朵 -->
+      <article class="card">
+        <div class="card-hd">
+          <h2>方案 2 · 真·漫画蓬松云朵</h2>
+        </div>
+        <p class="card-desc">
+          用无缝一体 SVG 绘制的多瓣蓬松漫画云轮廓（绝无突兀鼓包或内部接缝），保留经典漫画“思考云 + 两颗渐小圆泡”，同时去掉内部套娃白框。
+        </p>
+        <div class="stage" data-side="left" data-stage>
+          <div class="bubble-anchor" id="slot2"></div>
+          <div class="pet-ref">
+            <img src="../assets/icon.webp" alt="昔涟" />
+            <span>昔涟位置示意</span>
+          </div>
+        </div>
+      </article>
+
+      <!-- 方案 3：星环思维印记 -->
+      <article class="card">
+        <div class="card-hd">
+          <h2>方案 3 · 星环思维印记</h2>
+        </div>
+        <p class="card-desc">
+          极简通透的微磨砂星环徽章 + 缓慢旋转的樱粉流光轨道与绕行光粒 + 边角闪烁四角星芒，像二次元角色身旁自带的技能/思维印记。
+        </p>
+        <div class="stage" data-side="left" data-stage>
+          <div class="bubble-anchor" id="slot3"></div>
+          <div class="pet-ref">
+            <img src="../assets/icon.webp" alt="昔涟" />
+            <span>昔涟位置示意</span>
+          </div>
+        </div>
+      </article>
+    </main>
+
+    <script>
+      // 模拟真实提取出的原版彩色应用图标
+      const ICONS = [
+        {
+          key: 'agy',
+          count: 1,
+          svg: `<svg viewBox="0 0 24 24"><defs><linearGradient id="ag" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#ff6b6b"/><stop offset="45%" stop-color="#f7c948"/><stop offset="75%" stop-color="#38d9a9"/><stop offset="100%" stop-color="#4d6bfe"/></linearGradient></defs><path d="M12 3.2c1.2 0 2.1.8 2.8 2.4l4.8 11.7c.7 1.6-.4 2.8-1.7 2.2-1.8-.9-3.6-2.8-5.9-2.8s-4.1 1.9-5.9 2.8c-1.3.6-2.4-.6-1.7-2.2L9.2 5.6C9.9 4 10.8 3.2 12 3.2z" fill="url(#ag)"/></svg>`,
+        },
+        {
+          key: 'codex',
+          count: 2,
+          svg: `<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#10a37f"/><path d="M12 6.2a2.6 2.6 0 0 1 2.3 1.4l1.7 1a2.6 2.6 0 0 1 .9 3.5 2.6 2.6 0 0 1-.9 3.5l-1.7 1a2.6 2.6 0 0 1-4.6 0l-1.7-1a2.6 2.6 0 0 1-.9-3.5 2.6 2.6 0 0 1 .9-3.5l1.7-1A2.6 2.6 0 0 1 12 6.2z" fill="none" stroke="#fff" stroke-width="1.6"/></svg>`,
+        },
+        {
+          key: 'dsh',
+          count: 1,
+          svg: `<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#4d6bfe"/><path d="M6.2 13.8c0-3.3 2.7-5.6 6-5.6 2.2 0 3.8 1 4.6 2.5.3.5.1 1.2-.5 1.5-.6.3-1.2.3-1.7.1-.4 1.9-2 3.4-4.5 3.4-2.3 0-3.9-.9-3.9-1.9z" fill="#fff"/><circle cx="13.5" cy="11.2" r="0.85" fill="#4d6bfe"/></svg>`,
+        },
+      ]
+
+      let agentCount = 1
+
+      function iconsHtml(n) {
+        const list = ICONS.slice(0, n)
+          .map(
+            (it) =>
+              `<span class="app-ico">${it.svg}${it.count > 1 && n > 1 ? `<span class="cnt-badge">${it.count}</span>` : ''}</span>`,
+          )
+          .join('')
+        return n === 1 ? `${list}<span class="think-dots" aria-hidden="true"><i></i><i></i><i></i></span>` : list
+      }
+
+      // 为方案 2 生成无缝一体 SVG 多瓣蓬松云朵（单 Agent 也保持优雅横向舒展云朵比例）
+      function cloudSvg(n) {
+        const w = n === 1 ? 94 : n === 2 ? 98 : 132
+        const r = w - 20
+        return `
+          <svg class="b2-svg" width="${w}" height="56" viewBox="0 0 ${w} 56">
+            <defs>
+              <linearGradient id="cg2" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#ffffff" stop-opacity="0.96"/>
+                <stop offset="100%" stop-color="#fff2f7" stop-opacity="0.92"/>
+              </linearGradient>
+            </defs>
+            <path d="M20 48 C10 48 5 42 5 33 C5 26 9 20 15 19 C17 10 25 6 35 7 C41 4 50 4 56 7 C${w - 42} 4 ${w - 28} 6 ${w - 22} 13 C${w - 11} 14 ${w - 5} 22 ${w - 5} 32 C${w - 5} 42 ${w - 11} 48 ${r} 48 Z"
+              fill="url(#cg2)" stroke="rgba(232,137,166,0.48)" stroke-width="1.6" stroke-linejoin="round"/>
+          </svg>`
+      }
+
+      function renderAll() {
+        const multi = agentCount > 1 ? ' multi' : ''
+        // 方案 1
+        document.getElementById('slot1').innerHTML = `
+          <div class="b1-wrap${multi}">
+            <span class="b1-ring"></span>
+            ${iconsHtml(agentCount)}
+            <span class="b1-dot lg"></span>
+            <span class="b1-dot sm"></span>
+          </div>`
+        // 方案 2
+        document.getElementById('slot2').innerHTML = `
+          <div class="b2-wrap">
+            ${cloudSvg(agentCount)}
+            <div class="b2-icons">${iconsHtml(agentCount)}</div>
+            <span class="b2-dot lg"></span>
+            <span class="b2-dot sm"></span>
+          </div>`
+        // 方案 3
+        document.getElementById('slot3').innerHTML = `
+          <div class="b3-wrap${multi}">
+            <span class="b3-orbit"></span>
+            ${iconsHtml(agentCount)}
+            <span class="b3-star s1">✦</span>
+            <span class="b3-star s2">✦</span>
+          </div>`
+      }
+
+      function wireSeg(id, fn) {
+        const el = document.getElementById(id)
+        el.addEventListener('click', (e) => {
+          const btn = e.target.closest('button')
+          if (!btn) return
+          for (const b of el.querySelectorAll('button')) b.classList.toggle('active', b === btn)
+          fn(btn)
+        })
+      }
+
+      wireSeg('cntSwitch', (btn) => {
+        agentCount = Number(btn.dataset.cnt)
+        renderAll()
+      })
+      wireSeg('sideSwitch', (btn) => {
+        for (const st of document.querySelectorAll('[data-stage]')) st.dataset.side = btn.dataset.side
+      })
+      wireSeg('wallSwitch', (btn) => {
+        document.body.dataset.wall = btn.dataset.wall
+      })
+
+      renderAll()
+    </script>
+  </body>
+</html>

@@ -14,7 +14,9 @@
  * 包标识符、绝对文件系统路径或 file URL。这里用 file URL，免安装、免打包。
  */
 
-import { copyFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
+import { hasPluginRow, pluginRowSnippet } from './lib/patch-edit.mjs'
+import { installProfile, PET_CONFIG } from './lib/profile-install.mjs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -49,24 +51,12 @@ if (!existsSync(patchFile)) {
 }
 
 const current = readFileSync(patchFile, 'utf8')
-const already = current.includes(ROW_ID)
+const already = hasPluginRow(current, ROW_ID)
+const snippet = pluginRowSnippet({ pluginEntry, config: PET_CONFIG })
+const snippetUrl = pluginRowSnippet({ pluginEntry: pathToFileURL(pluginEntry).href })
 
-const snippet = `- insert:
-    - id: ${ROW_ID}
-      name: '${pluginEntry}'
-      config:
-        pathPrefix: '/xilian-pet'
-        captureRawShapes: 20
-        minHoldMs: 500
-`
-
-const snippetUrl = `- insert:
-    - id: ${ROW_ID}
-      name: '${pathToFileURL(pluginEntry).href}'
-`
-
-console.log(`已挂载     : ${already ? '是（无需重复添加）' : '否'}`)
-console.log('\n──── 方式 A｜免安装直挂（追加到上面那个 patch 文件末尾）────\n')
+console.log('已有手写挂载：' + (already ? '是' : '否'))
+console.log('\n──── 方式 A｜免安装直挂（用 --write 安全更新，请勿直接追加到 [] 后面）────\n')
 console.log(snippet)
 console.log('官方契约支持三种 name：包标识符 / 绝对文件系统路径 / file URL。')
 console.log('上面用的是绝对路径（loader 会自行转成 file URL，对含中文的路径最省事）。')
@@ -77,23 +67,15 @@ console.log(`  在插件管理页的安装框里填这个绝对路径，然后�
 console.log('  安装后 profile 的 package.json → dsh.profile.bundles 会出现')
 console.log('  @local/xilian-pet-plugin，包内 cordis.patch.yml 的 insert 行自动生效。')
 
-if (already) {
-  console.log('\n结论：已经挂过，无需操作。')
-  process.exit(0)
-}
-
 if (!write) {
   console.log('\n（默认只打印。加 --write 才会改写 patch 文件并自动备份。）')
   process.exit(0)
 }
 
-const backup = `${patchFile}.bak-${new Date().toISOString().replace(/[:.]/g, '-')}`
 try {
-  copyFileSync(patchFile, backup)
-  const separator = current.endsWith('\n') ? '\n' : '\n\n'
-  writeFileSync(patchFile, `${current}${separator}${snippet}`, 'utf8')
-  console.log(`\n✅ 已写入。备份：${backup}`)
-  console.log('   重启 DSH（或等 HMR 重载）后访问 /xilian-pet/health 验证。')
+  const result = installProfile({ profileDir, packageDir: pluginDir, packageName: '@local/xilian-pet-plugin' })
+  console.log(result.backup ? '已写入，备份在 ' + result.backup : '已挂载，无需修改。')
+  console.log('重启 DSH 后访问 /xilian-pet/health 验证。')
 } catch (error) {
   console.error(`\n❌ 写入失败：${error.code ?? ''} ${error.message}`)
   if (error.code === 'EACCES' || error.code === 'EPERM') {

@@ -1,4 +1,4 @@
-// 设置小窗的渲染端。
+// 设置小窗的渲染端（方案 2 · 笺顶细线 3 Tab，带从属/因果视觉联动）。
 // 真正的设置读写都在主进程（settings.js 纯函数 + .state/settings.json），这里只发请求。
 const api = window.xilianSettings
 
@@ -8,22 +8,105 @@ const scaleValEl = document.getElementById('scaleVal')
 const opacityEl = document.getElementById('opacity')
 const opacityValEl = document.getElementById('opacityVal')
 const mirrorEl = document.getElementById('mirror')
+const mirrorRowEl = document.getElementById('mirrorRow')
+const mirrorHintEl = document.getElementById('mirrorHint')
 const autoFaceEl = document.getElementById('autoFace')
 const clickInteractionEl = document.getElementById('clickInteraction')
 const bubbleTipEl = document.getElementById('bubbleTip')
+const agentBubbleEl = document.getElementById('agentBubble')
+const agentBubbleSideEl = document.getElementById('agentBubbleSide')
+const agentBubbleSideRowEl = document.getElementById('agentBubbleSideRow')
+const agentBubbleSideHintEl = document.getElementById('agentBubbleSideHint')
+const sourceTogglesEl = document.getElementById('sourceToggles')
+const sourcesHintEl = document.getElementById('sourcesHint')
 const approvalViaPetEl = document.getElementById('approvalViaPet')
+const approvalRowEl = document.getElementById('approvalRow')
+const approvalHintEl = document.getElementById('approvalHint')
 const blushEl = document.getElementById('blush')
 const autostartEl = document.getElementById('autostart')
+const centerPetEl = document.getElementById('centerPet')
 const noteEl = document.getElementById('note')
 const noteDefault = noteEl.textContent
 
 const fmtScale = (value) => `${Number(value).toFixed(2)}×`
 const fmtPercent = (value) => `${Math.round(Number(value) * 100)}%`
 
+let latestSources = { dsh: true, agy: true, codex: true }
+
+// ── 顶部细线 Tab 切换 ───────────────────────────────────────────────
+for (const tabBtn of document.querySelectorAll('.s-tab')) {
+  tabBtn.addEventListener('click', () => {
+    const key = tabBtn.dataset.tab
+    for (const b of document.querySelectorAll('.s-tab')) {
+      const on = b === tabBtn
+      b.classList.toggle('active', on)
+      b.setAttribute('aria-selected', String(on))
+    }
+    for (const pane of document.querySelectorAll('[data-pane]')) {
+      pane.hidden = pane.dataset.pane !== key
+    }
+  })
+}
+
+/**
+ * 同步所有存在从属 / 因果关系的视觉状态与禁用状态：
+ *  1. 自动朝向（开） → 接管并禁用「手动左右翻转」；
+ *  2. 侧边显示工作中的智能体（关） → 禁用从属子项「侧边气泡位置」；
+ *  3. 观测智能体：关闭 DSH 时提示「审批由桌宠同意」受影响；全部关闭时给出联动提示。
+ */
+function syncRelations() {
+  // 1) 自动朝向 ↔ 手动左右翻转（互斥覆盖）
+  const mirrorControlled = autoFaceEl.checked
+  mirrorEl.disabled = mirrorControlled
+  if (mirrorRowEl) {
+    mirrorRowEl.classList.toggle('muted', mirrorControlled)
+    mirrorRowEl.dataset.linkState = mirrorControlled ? 'inactive' : 'active'
+  }
+  if (mirrorHintEl) {
+    mirrorHintEl.textContent = mirrorControlled
+      ? '已由自动朝向接管，关闭上方后可手动控制'
+      : '手动固定当前朝向'
+  }
+
+  // 2) 侧边智能体气泡 → 侧边气泡位置（父子从属）
+  const bubbleEnabled = agentBubbleEl.checked
+  if (agentBubbleSideRowEl) {
+    agentBubbleSideRowEl.classList.toggle('muted', !bubbleEnabled)
+    agentBubbleSideRowEl.dataset.linkState = bubbleEnabled ? 'active' : 'inactive'
+  }
+  if (agentBubbleSideEl) {
+    for (const btn of agentBubbleSideEl.querySelectorAll('button[data-side]')) {
+      btn.disabled = !bubbleEnabled
+    }
+  }
+  if (agentBubbleSideHintEl) {
+    agentBubbleSideHintEl.textContent = bubbleEnabled
+      ? '贴边时自动翻至另一侧'
+      : '需先开启上方侧边气泡'
+  }
+
+  // 3) 观测智能体 → 审批由桌宠同意（DSH 因果关联）
+  const dshOn = latestSources.dsh === true
+  const anySourceOn = latestSources.dsh || latestSources.agy || latestSources.codex
+  if (sourcesHintEl) {
+    sourcesHintEl.textContent = anySourceOn
+      ? '决定哪些来源驱动状态台与侧边气泡'
+      : '已全部关闭，状态台与侧边气泡将不显示任务'
+  }
+  if (approvalRowEl) {
+    approvalRowEl.classList.toggle('muted', !dshOn)
+    approvalRowEl.dataset.linkState = dshOn ? 'active' : 'inactive'
+  }
+  if (approvalHintEl) {
+    approvalHintEl.textContent = dshOn
+      ? '仅作用于 DSH · 改动需重启 DSH'
+      : 'DSH 观测已关闭（开启 DSH 后联动生效）'
+  }
+}
+
 /**
  * 把主进程返回的状态画出来。
- * ⚠️ 控件的值**必须**用主进程规范化后的值回填（它会把越界值夹回范围内），
- *    否则界面和真实设置会分叉。
+ * ⚠️ 控件的值必须用主进程规范化后的值回填，否则界面和真实设置会分叉。
  */
 function paint(state) {
   if (!state) return
@@ -35,18 +118,45 @@ function paint(state) {
   opacityValEl.textContent = fmtPercent(opacity)
   mirrorEl.checked = mirror === true
   autoFaceEl.checked = autoFace === true
-  // 自动朝向开着时，手动翻转会被覆盖 —— 界面上说清楚，避免"点了没反应"
-  mirrorEl.closest('.row').classList.toggle('muted', autoFaceEl.checked)
-  const { clickInteraction = true, bubble = true, approvalViaPet = true, blush = true, autostart = false } =
-    state.settings?.behavior ?? {}
+
+  const {
+    clickInteraction = true,
+    bubble = true,
+    agentBubble = true,
+    agentBubbleSide = 'auto',
+    approvalViaPet = true,
+    blush = true,
+    autostart = false,
+  } = state.settings?.behavior ?? {}
   clickInteractionEl.checked = clickInteraction === true
   bubbleTipEl.checked = bubble === true
+  agentBubbleEl.checked = agentBubble === true
   approvalViaPetEl.checked = approvalViaPet === true
   blushEl.checked = blush === true
   autostartEl.checked = autostart === true
+
+  if (agentBubbleSideEl) {
+    for (const btn of agentBubbleSideEl.querySelectorAll('button[data-side]')) {
+      btn.classList.toggle('active', btn.dataset.side === agentBubbleSide)
+    }
+  }
+
+  const src = state.settings?.sources ?? {}
+  latestSources = {
+    dsh: src.dsh !== false,
+    agy: src.agy !== false,
+    codex: src.codex !== false,
+  }
+  if (sourceTogglesEl) {
+    for (const btn of sourceTogglesEl.querySelectorAll('button[data-src]')) {
+      btn.classList.toggle('on', latestSources[btn.dataset.src] === true)
+    }
+  }
+
+  syncRelations()
 }
 
-/** 顶部提示条，1.6s 后恢复原文 */
+/** 底部提示条，1.6s 后恢复原文 */
 let noteTimer = null
 function flashNote(text) {
   noteEl.textContent = text
@@ -59,8 +169,7 @@ function flashNote(text) {
 document.getElementById('done').addEventListener('click', () => api.close())
 document.getElementById('close').addEventListener('click', () => api.close())
 
-// ── 滑杆：拖动时只改数字，停 120ms 再写盘（避免每移动 1px 就写一次文件）──
-/** 给一个 range 输入接上"防抖写盘"：onPaint 负责把主进程规范化后的值回填 */
+// ── 滑杆：防抖 120ms 写盘 ──────────────────────────────────────────
 function wireSlider(input, valueEl, format, field, onDone) {
   let timer = null
   input.addEventListener('input', () => {
@@ -78,11 +187,10 @@ function wireSlider(input, valueEl, format, field, onDone) {
   })
 }
 
-wireSlider(scaleEl, scaleValEl, fmtScale, 'scale')
+wireSlider(scaleEl, scaleValEl, fmtScale, 'scale', () => flashNote(`大小已调至 ${fmtScale(scaleEl.value)}`))
 wireSlider(opacityEl, opacityValEl, fmtPercent, 'opacity', () => flashNote('不透明度已更新'))
 
-// ── 开关（左右翻转 / 自动朝向 / 点击互动）──────────────────────────
-/** 给一个 checkbox 接上"改动即写盘 + 回填"。group = appearance / behavior（和后端结构一致） */
+// ── 开关：改动即写盘 + 回填 ────────────────────────────────────────
 function wireToggle(input, group, field, onDone) {
   input.addEventListener('change', async () => {
     try {
@@ -96,37 +204,69 @@ function wireToggle(input, group, field, onDone) {
 
 wireToggle(mirrorEl, 'appearance', 'mirror', () => flashNote(mirrorEl.checked ? '已左右翻转' : '已恢复朝向'))
 wireToggle(autoFaceEl, 'appearance', 'autoFace', () =>
-  flashNote(autoFaceEl.checked ? '自动朝向已开启' : '自动朝向已关闭（可用手动翻转）'),
+  flashNote(autoFaceEl.checked ? '自动朝向已开启（已接管左右翻转）' : '自动朝向已关闭（可手动翻转）'),
 )
 wireToggle(clickInteractionEl, 'behavior', 'clickInteraction', () =>
-  flashNote(
-    clickInteractionEl.checked
-      ? '点击互动已开启（摸头/墨镜/秋千）'
-      : '点击互动已关闭（她仍可拖动，右键面板照常）',
-  ),
+  flashNote(clickInteractionEl.checked ? '点击互动已开启' : '点击互动已关闭'),
 )
 wireToggle(bubbleTipEl, 'behavior', 'bubble', () =>
-  flashNote(bubbleTipEl.checked ? '气泡提示已开启' : '气泡提示已关闭（她仍会动，只是不弹字）'),
+  flashNote(bubbleTipEl.checked ? '头顶台词气泡已开启' : '头顶台词气泡已关闭'),
+)
+wireToggle(agentBubbleEl, 'behavior', 'agentBubble', () =>
+  flashNote(agentBubbleEl.checked ? '侧边智能体图标已开启' : '侧边智能体图标已关闭'),
 )
 wireToggle(blushEl, 'behavior', 'blush', () =>
-  flashNote(blushEl.checked ? '腮红已开启' : '腮红已关闭（脸上不再有腮红）'),
+  flashNote(blushEl.checked ? '腮红已开启' : '腮红已关闭'),
 )
 wireToggle(autostartEl, 'behavior', 'autostart', () =>
   flashNote(autostartEl.checked ? '已设为开机自动启动' : '已取消开机自动启动'),
 )
-// ⚠️ 这一项生效在**插件**（DSH 启动时读一次），所以必须提示"重启 DSH"
 wireToggle(approvalViaPetEl, 'behavior', 'approvalViaPet', () =>
   flashNote(
     approvalViaPetEl.checked
-      ? '已保存：审批交给桌宠（⚠️ 重启 DSH 后生效）'
-      : '已保存：审批交回 DSH 界面（⚠️ 重启 DSH 后生效）',
+      ? '已保存：审批交给桌宠（重启 DSH 后生效）'
+      : '已保存：审批交回 DSH（重启 DSH 后生效）',
   ),
 )
+
+// ── 侧边气泡位置三选一 ─────────────────────────────────────────────
+agentBubbleSideEl?.addEventListener('click', async (event) => {
+  if (!agentBubbleEl.checked) return
+  const btn = event.target.closest('button[data-side]')
+  if (!btn || btn.disabled) return
+  const side = btn.dataset.side
+  try {
+    paint(await api.patch({ behavior: { agentBubbleSide: side } }))
+    flashNote(`侧边气泡位置：${btn.textContent}`)
+  } catch (error) {
+    flashNote(`保存失败：${error?.message ?? error}`)
+  }
+})
+
+// ── 多 Agent 观测来源微开关 ────────────────────────────────────────
+sourceTogglesEl?.addEventListener('click', async (event) => {
+  const btn = event.target.closest('button[data-src]')
+  if (!btn) return
+  const key = btn.dataset.src
+  const next = !latestSources[key]
+  try {
+    paint(await api.patch({ sources: { [key]: next } }))
+    flashNote(`${btn.textContent} 观测已${next ? '开启' : '关闭'}`)
+  } catch (error) {
+    flashNote(`保存失败：${error?.message ?? error}`)
+  }
+})
+
+// ── 窗口回到屏幕中央 ───────────────────────────────────────────────
+centerPetEl?.addEventListener('click', () => {
+  api.centerPet?.()
+  flashNote('已将昔涟移回当前屏幕中央')
+})
 
 document.getElementById('reset').addEventListener('click', async () => {
   try {
     paint(await api.reset())
-    flashNote('已恢复默认（大小 1.0× / 不透明度 100% / 全部开关打开）')
+    flashNote('已恢复全部默认设置')
   } catch (error) {
     flashNote(`恢复默认失败：${error?.message ?? error}`)
   }

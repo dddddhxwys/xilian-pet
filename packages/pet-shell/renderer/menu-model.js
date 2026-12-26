@@ -99,12 +99,10 @@ function buildDefaultDshSource(sessions, urgent, link) {
     if (hasUrgent) status = 'urgent'
     else if (runningCount > 0) status = 'running'
     else status = 'online'
-  } else if (link?.error) {
-    status = 'reconnecting'
   }
   const detail = up
     ? `DSH · 已连接${link?.url ? ` (${link.url})` : ''}`
-    : `DSH · ${link?.error ? `重连中：${link.error}` : '未连接'}`
+    : 'DSH · 未连接'
   return {
     id: 'dsh',
     name: 'DSH',
@@ -143,10 +141,12 @@ export function buildMenuView(data = {}, uiState = {}, nowMs = Date.now()) {
 
   const rawCollabs = Array.isArray(data.collabs) ? data.collabs : []
 
-  const sources =
+  const rawSources =
     Array.isArray(data.sources) && data.sources.length > 0
       ? data.sources
       : [buildDefaultDshSource(rawSessions, rawUrgent, data.link)]
+  // 后台仍静默重连，但面板不再把未启动/断线渲染成醒目的"重连中"红点，统一归为 offline
+  const sources = rawSources.map((s) => (s?.status === 'reconnecting' ? { ...s, status: 'offline' } : s))
 
   // 按来源过滤
   const matchesSource = (src) => selectedSource === null || src === selectedSource
@@ -182,8 +182,7 @@ export function buildMenuView(data = {}, uiState = {}, nowMs = Date.now()) {
   const totalRunning =
     rawCollabs.length + rawSessions.filter((s) => s.state === 'running').length
   const totalDone = rawSessions.filter((s) => s.state === 'done' && !dismissedIds.has(s.sessionId)).length
-  const hasReconnecting = sources.some((s) => s.status === 'reconnecting')
-  const anyOnline = sources.some((s) => s.status !== 'offline' && s.status !== 'reconnecting')
+  const anyOnline = sources.some((s) => s.status !== 'offline')
 
   let globalPill
   if (totalUrgent > 0) {
@@ -192,8 +191,6 @@ export function buildMenuView(data = {}, uiState = {}, nowMs = Date.now()) {
     globalPill = { tone: 'running', text: `${totalRunning} 项进行中` }
   } else if (totalDone > 0) {
     globalPill = { tone: 'done', text: `${totalDone} 项已完成` }
-  } else if (hasReconnecting) {
-    globalPill = { tone: 'warn', text: '重连中' }
   } else if (!anyOnline) {
     globalPill = { tone: 'idle', text: '未连接' }
   } else {
@@ -202,17 +199,14 @@ export function buildMenuView(data = {}, uiState = {}, nowMs = Date.now()) {
 
   // DeepSeek 上下文条：仅当 DSH 在线（且未筛选其他来源）时挂载
   const dshSource = sources.find((s) => s.id === 'dsh')
-  const dshOnline = dshSource ? dshSource.status !== 'offline' && dshSource.status !== 'reconnecting' : false
+  const dshOnline = dshSource ? dshSource.status !== 'offline' : false
   const showDeepSeekContext = dshOnline && (selectedSource === null || selectedSource === 'dsh')
 
-  const onlineCount = sources.filter((s) => s.status !== 'offline' && s.status !== 'reconnecting').length
-  const reconnectingCount = sources.filter((s) => s.status === 'reconnecting').length
+  const onlineCount = sources.filter((s) => s.status !== 'offline').length
   const generalFooter =
-    reconnectingCount > 0
-      ? `${onlineCount} 个在线 · ${reconnectingCount} 个重连中`
-      : onlineCount > 0
-        ? `${onlineCount} 个 Agent 在线观测中`
-        : '等待 Agent 连接…'
+    onlineCount > 0
+      ? `${onlineCount} 个 Agent 在线观测中`
+      : '等待 Agent 连接…'
 
   return {
     globalPill,

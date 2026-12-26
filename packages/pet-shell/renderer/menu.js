@@ -1,4 +1,4 @@
-// 独立菜单小窗 v2 = 多 Agent 状态看板（去掉派活与打断）。
+// 独立菜单小窗 v3 = 「精密通道」去胶囊化多 Agent 状态台。
 // 纯渲染层：数据折算在 menu-model.js（纯函数，可单测），峰谷计算在 peak-time.js。
 import { HOLIDAYS } from './holidays.js'
 import { buildHolidaySet, beijingParts, peakStatus } from './peak-time.js'
@@ -51,7 +51,7 @@ function scheduleResize() {
 function renderDeepSeekFooter(tokens) {
   const status = peakStatus(Date.now(), holidaySet)
   const peakText =
-    status.countdown === '' ? `DeepSeek ${status.label}` : `DeepSeek ${status.label} · ${status.countdown}后切换`
+    status.countdown === '' ? `DeepSeek · ${status.label}` : `DeepSeek · ${status.label}（${status.countdown}）`
 
   const price = status.peak ? '高峰时段（单价是空闲时段的 2 倍）' : '空闲时段（单价是高峰的一半）'
   const lines = [
@@ -71,11 +71,15 @@ function renderDeepSeekFooter(tokens) {
 
   const totalText = formatTokens(tokens?.total)
   const hitRate = tokens?.cacheHitRate
-  const cacheText = hitRate === null || hitRate === undefined ? '—' : `${Math.round(hitRate * 100)}%`
+  const hitPct = hitRate === null || hitRate === undefined ? null : Math.max(0, Math.min(100, Math.round(hitRate * 100)))
+  const cacheText = hitPct === null ? '—' : `${hitPct}%`
 
   const strip = document.createElement('div')
   strip.className = 'ctx-strip'
   strip.title = lines.join('\n')
+
+  const row = document.createElement('div')
+  row.className = 'ctx-row'
 
   const left = document.createElement('div')
   left.className = 'ctx-left'
@@ -88,12 +92,28 @@ function renderDeepSeekFooter(tokens) {
   const right = document.createElement('div')
   right.className = 'ctx-right'
   const tokSpan = document.createElement('span')
-  tokSpan.innerHTML = `<b>${totalText}</b>`
+  const tokBold = document.createElement('b')
+  tokBold.textContent = totalText
+  tokSpan.append(tokBold)
+
   const cacheSpan = document.createElement('span')
-  cacheSpan.innerHTML = `缓存 <b>${cacheText}</b>`
+  const cacheBold = document.createElement('b')
+  cacheBold.textContent = cacheText
+  cacheSpan.append('缓存 ', cacheBold)
   right.append(tokSpan, cacheSpan)
 
-  strip.append(left, right)
+  row.append(left, right)
+  strip.append(row)
+
+  if (hitPct !== null) {
+    const bar = document.createElement('div')
+    bar.className = 'ctx-bar'
+    const fill = document.createElement('i')
+    fill.style.width = `${hitPct}%`
+    bar.append(fill)
+    strip.append(bar)
+  }
+
   return strip
 }
 
@@ -104,12 +124,26 @@ function render() {
     Date.now(),
   )
 
-  // 1. 头部全局胶囊
+  // 1. 头部全局态势（去胶囊化：呼吸圆点 + 纯文字）
   globalPillEl.dataset.tone = view.globalPill.tone
   globalPillEl.textContent = view.globalPill.text
 
-  // 2. Agent 连通胶囊栏
-  sourceBarEl.innerHTML = ''
+  // 2. 一体式 6px 柔方通道槽（含「全部」+ 各来源）
+  sourceBarEl.replaceChildren()
+
+  const allBtn = document.createElement('button')
+  allBtn.type = 'button'
+  allBtn.className = 'src-chip' + (selectedSource === null ? ' selected' : '')
+  allBtn.title = '查看全部智能体'
+  allBtn.textContent = '全部'
+  allBtn.onclick = () => {
+    if (selectedSource !== null) {
+      selectedSource = null
+      render()
+    }
+  }
+  sourceBarEl.append(allBtn)
+
   for (const src of view.sources) {
     const chip = document.createElement('button')
     chip.type = 'button'
@@ -128,24 +162,28 @@ function render() {
       const cnt = document.createElement('span')
       cnt.className = 'src-count'
       cnt.textContent = String(src.activeCount)
-      chip.appendChild(cnt)
+      chip.append(cnt)
     }
     chip.onclick = () => {
       selectedSource = selectedSource === src.id ? null : src.id
       render()
     }
-    sourceBarEl.appendChild(chip)
+    sourceBarEl.append(chip)
   }
 
   // 3. 主画布
-  menuBodyEl.innerHTML = ''
+  menuBodyEl.replaceChildren()
 
   // A. 需要你处理（审批 / 提问）
   if (view.urgent.length > 0) {
     const lbl = document.createElement('div')
     lbl.className = 'sec-label'
-    lbl.innerHTML = `<span>需要你处理</span><span>${view.urgent.length}</span>`
-    menuBodyEl.appendChild(lbl)
+    const lblText = document.createElement('span')
+    lblText.textContent = '需要你处理'
+    const lblNum = document.createElement('span')
+    lblNum.textContent = String(view.urgent.length)
+    lbl.append(lblText, lblNum)
+    menuBodyEl.append(lbl)
 
     for (const u of view.urgent) {
       const card = document.createElement('div')
@@ -163,19 +201,19 @@ function render() {
       tag.className = 'urgent-tag'
       tag.textContent = u.tag || (u.kind === 'question' ? '等你确认' : '待审批')
       top.append(badge, title, tag)
-      card.appendChild(top)
+      card.append(top)
 
       if (u.detail) {
         const detail = document.createElement('div')
         detail.className = 'urgent-detail'
         detail.textContent = u.detail
         detail.title = u.detail
-        card.appendChild(detail)
+        card.append(detail)
       }
 
+      const actions = document.createElement('div')
+      actions.className = 'urgent-actions'
       if (u.canDecideInline) {
-        const actions = document.createElement('div')
-        actions.className = 'urgent-actions'
         const denyBtn = document.createElement('button')
         denyBtn.type = 'button'
         denyBtn.className = 'btn-xs danger'
@@ -205,10 +243,7 @@ function render() {
           }
         }
         actions.append(denyBtn, allowBtn)
-        card.appendChild(actions)
       } else {
-        const actions = document.createElement('div')
-        actions.className = 'urgent-actions'
         const focusBtn = document.createElement('button')
         focusBtn.type = 'button'
         focusBtn.className = 'btn-xs primary'
@@ -221,20 +256,23 @@ function render() {
             showHint(`未找到 ${sourceBadgeLabel(u.source)} 窗口`)
           }
         }
-        actions.appendChild(focusBtn)
-        card.appendChild(actions)
+        actions.append(focusBtn)
       }
-
-      menuBodyEl.appendChild(card)
+      card.append(actions)
+      menuBodyEl.append(card)
     }
   }
 
-  // B. 多 Agent 协作链路（预留结构，有数据时自动渲染）
+  // B. 多 Agent 协作链路
   if (view.collabs.length > 0) {
     const lbl = document.createElement('div')
     lbl.className = 'sec-label'
-    lbl.innerHTML = '<span>协作进行中</span><span>主控 → 委派</span>'
-    menuBodyEl.appendChild(lbl)
+    const lblText = document.createElement('span')
+    lblText.textContent = '协作进行中'
+    const lblSub = document.createElement('span')
+    lblSub.textContent = '主控 → 委派'
+    lbl.append(lblText, lblSub)
+    menuBodyEl.append(lbl)
 
     for (const c of view.collabs) {
       const card = document.createElement('div')
@@ -251,13 +289,13 @@ function render() {
       stage.className = 'collab-stage'
       stage.textContent = c.stageText || '协作中'
       head.append(badge, title, stage)
-      card.appendChild(head)
+      card.append(head)
 
       if (c.activity) {
         const act = document.createElement('div')
         act.className = 'session-activity'
         act.textContent = c.activity
-        card.appendChild(act)
+        card.append(act)
       }
 
       if (Array.isArray(c.workers) && c.workers.length > 0) {
@@ -278,35 +316,33 @@ function render() {
           wm.className = 'worker-meta'
           wm.textContent = w.elapsed || ''
           wr.append(dot, wb, wt, wm)
-          list.appendChild(wr)
+          list.append(wr)
         }
-        card.appendChild(list)
+        card.append(list)
       }
-      menuBodyEl.appendChild(card)
+      menuBodyEl.append(card)
     }
   }
 
-  // C. 活跃 / 已完成会话
+  // C. 活跃 / 已完成会话（一体清单 + 左 2.5px 品牌色竖条）
   if (view.activeSessions.length > 0) {
     const lbl = document.createElement('div')
     lbl.className = 'sec-label'
-    lbl.innerHTML = `<span>${view.collabs.length > 0 ? '其他活跃会话' : '活跃会话'}</span><span>${view.activeSessions.length}</span>`
-    menuBodyEl.appendChild(lbl)
+    const lblText = document.createElement('span')
+    lblText.textContent = view.collabs.length > 0 ? '其他活跃会话' : '活跃会话'
+    const lblNum = document.createElement('span')
+    lblNum.textContent = String(view.activeSessions.length)
+    lbl.append(lblText, lblNum)
+    menuBodyEl.append(lbl)
+
+    const list = document.createElement('div')
+    list.className = 'session-list'
 
     for (const s of view.activeSessions) {
       const row = document.createElement('div')
       row.className = 'session-row'
-
-      const dot = document.createElement('span')
-      const dotCls =
-        s.state === 'running'
-          ? 'running'
-          : s.state === 'approval' || s.state === 'question'
-            ? 'urgent'
-            : s.state === 'error'
-              ? 'error'
-              : 'online'
-      dot.className = `src-dot ${dotCls}`
+      row.dataset.source = s.source || 'dsh'
+      row.dataset.state = s.state || 'running'
 
       const main = document.createElement('div')
       main.className = 'session-main'
@@ -332,7 +368,7 @@ function render() {
         const tm = document.createElement('span')
         tm.className = 'session-time'
         tm.textContent = s.elapsed
-        right.appendChild(tm)
+        right.append(tm)
       }
       if (s.state === 'done') {
         const ack = document.createElement('button')
@@ -343,15 +379,17 @@ function render() {
           dismissedIds.add(s.sessionId)
           render()
         }
-        right.appendChild(ack)
+        right.append(ack)
       }
 
-      row.append(dot, main, right)
-      menuBodyEl.appendChild(row)
+      row.append(main, right)
+      list.append(row)
     }
+
+    menuBodyEl.append(list)
   }
 
-  // D. 空态（不展示空闲会话，只关心活跃与待处理）
+  // D. 空态
   if (
     view.urgent.length === 0 &&
     view.collabs.length === 0 &&
@@ -360,20 +398,20 @@ function render() {
     const empty = document.createElement('div')
     empty.className = 'empty-state'
     empty.textContent = selectedSource
-      ? `${sourceBadgeLabel(selectedSource)} 当前没有活跃任务（再点上方胶囊查看全部）`
-      : '此刻所有 Agent 都很安静 ✨'
-    menuBodyEl.appendChild(empty)
+      ? `${sourceBadgeLabel(selectedSource)} 当前没有活跃任务`
+      : '此刻一切安静，所有智能体均为空闲'
+    menuBodyEl.append(empty)
   }
 
   // 4. 底部上下文条（DeepSeek 峰谷按需挂载）
-  menuFooterEl.innerHTML = ''
+  menuFooterEl.replaceChildren()
   if (view.showDeepSeekContext) {
-    menuFooterEl.appendChild(renderDeepSeekFooter(view.tokens))
+    menuFooterEl.append(renderDeepSeekFooter(view.tokens))
   } else {
     const strip = document.createElement('div')
     strip.className = 'ctx-strip'
     strip.textContent = view.generalFooter
-    menuFooterEl.appendChild(strip)
+    menuFooterEl.append(strip)
   }
 
   scheduleResize()
@@ -400,13 +438,12 @@ api?.onLink?.((link) => {
   render()
 })
 
-// 复用窗口重新显示时立刻重算峰谷与耗时；一直开着也每 30s 刷新一次
+// 复用窗口重新弹出时重算峰谷与耗时；一直开着也每 15s 自动刷新
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) render()
 })
 setInterval(() => {
   if (!document.hidden) render()
-}, 30_000)
+}, 15_000)
 
-render()
 api?.ready?.()

@@ -1,9 +1,7 @@
-/* 设置小窗（阶段 2 结构 + 阶段 3 换皮）。
-   窗口尺寸由 main.js 的 SETTINGS_WIDTH/SETTINGS_HEIGHT 定死（resizable:false），
-   这里 100% 铺满、不设自身尺寸，免得两边对不上（和 menu.css 同一个约定）。
-
-   颜色/圆角/阴影全部走 tokens.css —— 面板、设置窗、气泡共用一套。 */
-
+/* 设置小窗（方案 2 · 笺顶细线 · 去胶囊化 Architectural Pearl）。
+   窗口尺寸由 main.js 的 SETTINGS_WIDTH / SETTINGS_HEIGHT 决定（392×412），
+   这里 100% 铺满；body { padding: 32px } 必须与 CARD_SHADOW_PAD = 32 一致。
+   ⚠️ @import 必须在所有规则之前。 */
 @import "tokens.css";
 
 * {
@@ -12,16 +10,19 @@
   box-sizing: border-box;
 }
 
+[hidden] {
+  display: none !important;
+}
+
 html,
 body {
   width: 100%;
   height: 100%;
   background: transparent;
   overflow: hidden;
-  font-family: "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+  font-family: "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
 }
 
-/* 窗口比卡片大一圈，给卡片阴影留出淡出空间（值同 main.js 的 CARD_SHADOW_PAD） */
 body {
   padding: 32px;
 }
@@ -32,17 +33,16 @@ body {
   flex-direction: column;
   width: 100%;
   height: 100%;
-  padding: 12px;
-  border-radius: var(--xl-radius-card);
+  padding: 13px 14px 12px;
+  border-radius: 12px;
   background: var(--xl-grad-card);
-  border: 1px solid var(--xl-line);
+  border: 1px solid var(--xl-line-2);
+  box-shadow: var(--xl-shadow-card);
   color: var(--xl-text);
   user-select: none;
   overflow: hidden;
   animation: settingsIn 110ms ease-out;
 }
-
-/* 卡面装饰点（星点暗纹）已按用户要求删除（2026-10-12），原因同 menu.css。 */
 
 @keyframes settingsIn {
   from {
@@ -55,57 +55,109 @@ body {
   }
 }
 
-header {
-  position: relative;
+/* ── 头部 ──────────────────────────────────────────────────────── */
+.s-hd {
   display: flex;
   align-items: center;
   gap: 8px;
   flex: none;
+  margin-bottom: 8px;
 }
 
 #avatar {
-  width: 26px;
-  height: 26px;
-  border-radius: 8px;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
   object-fit: cover;
   object-position: center;
   background: var(--xl-white);
-  border: 1px solid var(--xl-line);
-  box-shadow: 0 2px 7px rgba(232, 137, 166, 0.3);
+  border: 1px solid var(--xl-line-2);
+  flex: none;
 }
 
-header b {
-  font-size: var(--xl-fs-title);
-  letter-spacing: 0.4px;
+.s-hd b {
+  font-size: 13.5px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
 }
 
 .icon {
   margin-left: auto;
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   flex: none;
-  border: 1px solid var(--xl-line);
-  border-radius: 7px;
-  background: var(--xl-white);
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
   color: var(--xl-text-3);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1;
+  display: grid;
+  place-items: center;
   cursor: pointer;
-  box-shadow: var(--xl-shadow-soft);
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
 }
 
 .icon:hover {
-  color: var(--xl-accent);
-  border-color: var(--xl-accent-line);
+  background: var(--xl-hover);
+  border-color: var(--xl-line);
+  color: var(--xl-accent-strong);
 }
 
-.sec {
-  position: relative;
+/* ── 顶部纯文字下划线 Tab ──────────────────────────────────────── */
+.s-tabs {
+  display: flex;
+  align-items: center;
+  gap: 18px;
   flex: none;
-  padding: 12px 2px 6px;
-  font-size: var(--xl-fs-label);
-  letter-spacing: 1.4px;
+  border-bottom: 1px solid var(--xl-line);
+  margin-bottom: 12px;
+}
+
+.s-tab {
+  position: relative;
+  border: 0;
+  background: transparent;
+  padding: 5px 2px 8px;
+  font: inherit;
+  font-size: 12.5px;
   color: var(--xl-text-3);
+  cursor: pointer;
+  transition: color 120ms ease;
+}
+
+.s-tab:hover {
+  color: var(--xl-text);
+}
+
+.s-tab.active {
+  color: var(--xl-accent-strong);
+  font-weight: 600;
+}
+
+.s-tab.active::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  background: var(--xl-accent);
+}
+
+/* ── 主体：一体分组卡片 ────────────────────────────────────────── */
+.s-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.group-box {
+  background: rgba(255, 255, 255, 0.86);
+  border: 1px solid var(--xl-line);
+  border-radius: 9px;
+  overflow: hidden;
 }
 
 .row {
@@ -114,78 +166,128 @@ header b {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  flex: none;
-  padding: 9px 10px;
-  border-radius: var(--xl-radius-row);
-  background: rgba(255, 255, 255, 0.85);
-  border: 1px solid var(--xl-line);
-  font-size: var(--xl-fs-body);
+  padding: 8px 11px;
+  min-height: 40px;
+  font-size: 12.5px;
+  transition: opacity 140ms ease, background 140ms ease;
+}
+
+.row + .row {
+  border-top: 1px solid var(--xl-line);
+}
+
+/* ── 从属 / 因果子行（树形缩进 + 左侧连接线，明确表达父子与因果关系）── */
+.row-sub {
+  padding-left: 24px;
+  background: #faf6f8;
+  border-top: 1px dashed rgba(39, 35, 44, 0.065) !important;
+}
+
+.row-sub::before {
+  content: "";
+  position: absolute;
+  left: 12px;
+  top: 0;
+  bottom: 50%;
+  width: 7px;
+  border-left: 1.5px solid rgba(224, 123, 155, 0.55);
+  border-bottom: 1.5px solid rgba(224, 123, 155, 0.55);
+  border-bottom-left-radius: 3px;
+  transition: border-color 150ms ease;
+}
+
+.row-sub[data-link-state="inactive"]::before {
+  border-color: rgba(39, 35, 44, 0.16);
+}
+
+.row-sub[data-link-state="inactive"] {
+  background: #f7f4f6;
+}
+
+.row-sub .row-label strong {
+  font-size: 12px;
+  color: var(--xl-text-strong);
+}
+
+.row.muted {
+  opacity: 0.56;
+}
+
+.row.muted .switch,
+.row.muted .choice-bar {
+  pointer-events: none;
+}
+
+.switch input:disabled + i {
+  cursor: not-allowed;
+}
+
+.row-label {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.row-label strong {
+  font-weight: 500;
+  color: var(--xl-text);
+}
+
+.row-label small {
+  font-size: 10.5px;
+  color: var(--xl-text-3);
 }
 
 .row b {
   font-weight: 600;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   color: var(--xl-text-strong);
 }
 
-/* 行内的补充说明（如「改动需重启 DSH」）：字号小一号、颜色弱一点，别抢主文案 */
-.row .hint {
-  font-style: normal;
-  font-size: 11px;
-  color: var(--xl-text-3);
-  margin-left: 2px;
-}
-
-/* 行内控件（滑杆 + 数值）：靠右对齐，数值用等宽数字防止拖动时抖动 */
+/* ── 滑杆（细轨道 + 柔方滑块）──────────────────────────────────── */
 .ctl {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
   margin-left: auto;
 }
 
 input[type="range"] {
   -webkit-appearance: none;
   appearance: none;
-  width: 132px;
-  height: 4px;
-  border-radius: 999px;
-  background: var(--xl-line);
+  width: 112px;
+  height: 3px;
+  border-radius: 2px;
+  background: rgba(39, 35, 44, 0.12);
   outline: none;
   cursor: pointer;
 }
 
 input[type="range"]::-webkit-slider-thumb {
   -webkit-appearance: none;
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  background: var(--xl-grad-accent);
+  width: 12px;
+  height: 12px;
+  border-radius: 4px;
+  background: var(--xl-accent);
   border: 2px solid #fff;
-  box-shadow: 0 1px 4px rgba(232, 137, 166, 0.45);
+  box-shadow: 0 1px 4px rgba(222, 124, 156, 0.45);
 }
 
-.note {
-  position: relative;
-  flex: 1;
-  padding: 10px 2px;
-  font-size: var(--xl-fs-small);
-  line-height: 1.6;
-  color: var(--xl-text-2);
+#scaleVal,
+#opacityVal {
+  width: 38px;
+  text-align: right;
 }
 
-/* 自动朝向开着时，"左右翻转"这一行会显得灰 —— 让用户知道它被覆盖了 */
-.row.muted {
-  opacity: 0.6;
-}
-
-/* 开关（左右翻转 / 自动朝向）：珍珠白小胶囊，不用系统 checkbox 的蓝 */
+/* ── 柔方开关（6px 克制方圆，彻底去胶囊感）────────────────────── */
 .switch {
   position: relative;
   display: inline-flex;
   align-items: center;
-  width: 36px;
-  height: 20px;
+  width: 34px;
+  height: 19px;
   margin-left: auto;
   flex: none;
   cursor: pointer;
@@ -201,12 +303,12 @@ input[type="range"]::-webkit-slider-thumb {
 .switch i {
   position: relative;
   display: block;
-  width: 36px;
-  height: 20px;
-  border-radius: 999px;
-  background: var(--xl-line);
-  border: 1px solid var(--xl-line-2);
-  transition: background 140ms ease-out;
+  width: 34px;
+  height: 19px;
+  border-radius: 6px;
+  background: rgba(39, 35, 44, 0.11);
+  border: 1px solid rgba(39, 35, 44, 0.08);
+  transition: background 150ms ease, border-color 150ms ease;
 }
 
 .switch i::after {
@@ -214,12 +316,12 @@ input[type="range"]::-webkit-slider-thumb {
   position: absolute;
   top: 2px;
   left: 2px;
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
+  width: 13px;
+  height: 13px;
+  border-radius: 4px;
   background: var(--xl-white);
-  box-shadow: 0 1px 4px rgba(46, 42, 51, 0.18);
-  transition: transform 140ms ease-out;
+  box-shadow: 0 1px 3px rgba(39, 35, 44, 0.22);
+  transition: transform 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 .switch input:checked + i {
@@ -228,42 +330,158 @@ input[type="range"]::-webkit-slider-thumb {
 }
 
 .switch input:checked + i::after {
-  transform: translateX(16px);
+  transform: translateX(15px);
 }
 
+/* ── 柔方分段选择（自动 / 左侧 / 右侧）────────────────────────── */
+.choice-bar {
+  display: inline-flex;
+  background: #f6f1f4;
+  border: 1px solid var(--xl-line);
+  border-radius: 6px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.choice-bar button {
+  border: 0;
+  background: transparent;
+  color: var(--xl-text-2);
+  font: inherit;
+  font-size: 11px;
+  padding: 3px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.choice-bar button:hover {
+  color: var(--xl-text);
+}
+
+.choice-bar button.active {
+  background: var(--xl-white);
+  color: var(--xl-accent-strong);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(39, 35, 44, 0.08);
+}
+
+/* ── 多 Agent 观测来源微开关 ──────────────────────────────────── */
+.src-toggles {
+  display: inline-flex;
+  gap: 5px;
+}
+
+.src-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--xl-line-2);
+  background: var(--xl-white);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--xl-text-3);
+  cursor: pointer;
+  transition: border-color 120ms ease, color 120ms ease, background 120ms ease;
+}
+
+.src-toggle .sdot {
+  width: 5px;
+  height: 5px;
+  border-radius: 1.5px;
+  background: var(--xl-text-4);
+}
+
+.src-toggle.on {
+  color: var(--xl-text);
+  border-color: rgba(46, 42, 51, 0.2);
+  background: #fcf9fb;
+}
+
+.src-toggle.on[data-src="dsh"] .sdot {
+  background: #4d6bfe;
+}
+
+.src-toggle.on[data-src="agy"] .sdot {
+  background: #7c5cfc;
+}
+
+.src-toggle.on[data-src="codex"] .sdot {
+  background: #10a37f;
+}
+
+.btn-inline {
+  height: 25px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--xl-line-2);
+  background: var(--xl-white);
+  color: var(--xl-text-2);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.btn-inline:hover {
+  border-color: var(--xl-accent-line);
+  color: var(--xl-accent-strong);
+}
+
+/* ── 底部操作条 ────────────────────────────────────────────────── */
 footer {
-  position: relative;
   display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 8px;
+  flex: none;
+  padding-top: 10px;
+  border-top: 1px solid var(--xl-line);
+}
+
+.note {
+  font-size: 11px;
+  color: var(--xl-text-3);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.foot-actions {
+  display: flex;
+  gap: 6px;
   flex: none;
 }
 
 button.ghost,
 button.primary {
-  height: 30px;
-  border-radius: var(--xl-radius-btn);
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 6px;
   border: 0;
   font: inherit;
-  font-size: 12.5px;
+  font-size: 12px;
   cursor: pointer;
 }
 
 button.ghost {
-  flex: 1;
   color: var(--xl-text-2);
   background: var(--xl-white);
   border: 1px solid var(--xl-line-2);
 }
 
-button.primary {
-  flex: 1;
-  color: #fff;
-  font-weight: 700;
-  background: var(--xl-grad-accent);
-  box-shadow: 0 4px 10px rgba(232, 137, 166, 0.38);
-}
-
 button.ghost:hover {
   border-color: var(--xl-accent-line);
-  color: var(--xl-accent);
+  color: var(--xl-accent-strong);
+}
+
+button.primary {
+  padding: 0 14px;
+  color: #fff;
+  font-weight: 600;
+  background: var(--xl-grad-accent);
+  box-shadow: 0 3px 8px rgba(222, 124, 156, 0.34);
 }

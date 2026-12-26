@@ -1,8 +1,8 @@
 {
   "schema": 1,
-  "latest": "0.4.0",
-  "releasedAt": "2026-12-26",
-  "notes": "0.4.0：新增 DSH 伴生主题（亮色忆晶珍珠 / 暗色 δ-me13，支持主包一键同装与 2 MB 独立包）、审批风险四色分级、开机自启、勿扰模式与多 Agent 状态聚合；自测 342 项。",
+  "latest": "0.4.1",
+  "releasedAt": "2026-12-27",
+  "notes": "0.4.1：新增侧边「正在工作的 Agent」思考气泡（支持 DSH / Codex / Antigravity 图标与并发计数）、面板与设置窗 UI 改版、Codex 长思考与父子线程识别修复、安装器全面加固，并同步 MITNC-1.0 许可证；自测 368 项。",
   "releaseUrl": "https://github.com/dddddhxwys/xilian-pet/releases",
   "assets": [
     {
@@ -16,10 +16,18 @@
     {
       "version": "0.4.0",
       "flavor": "full-model",
-      "file": "xilian-pet-v0.4.0-full-model-20261226-2013.zip",
-      "size": 165889964,
-      "sha256": "3b4ffe784edb96a8935b382fc33e94544a2b331e25220d8cadcaae1db488d8f1",
-      "url": "https://github.com/dddddhxwys/xilian-pet/releases/download/v0.4.0/xilian-pet-v0.4.0-full-model-20261226-2013.zip"
+      "file": "xilian-pet-v0.4.0-full-model-20261226-2045.zip",
+      "size": 165920828,
+      "sha256": "537becced2279930b1fc8d471a9c262ccca545ccf154daec8240a8ee7ec995ac",
+      "url": "https://github.com/dddddhxwys/xilian-pet/releases/download/v0.4.0/xilian-pet-v0.4.0-full-model-20261226-2045.zip"
+    },
+    {
+      "version": "0.4.1",
+      "flavor": "full-model",
+      "file": "xilian-pet-v0.4.1-full-model-20261227-0121.zip",
+      "size": 165971416,
+      "sha256": "01cbbf31da1b288ddd067998be0113682189596e348400a44b9c21849e4f5e45",
+      "url": "https://github.com/dddddhxwys/xilian-pet/releases/download/v0.4.1/xilian-pet-v0.4.1-full-model-20261227-0121.zip"
     },
     {
       "version": "0.3.1",
@@ -32,18 +40,34 @@
     {
       "version": "0.4.0",
       "flavor": "slim-model",
-      "file": "xilian-pet-v0.4.0-slim-model-20261226-2013.zip",
-      "size": 4386689,
-      "sha256": "9a1ec77b1c644d41e6d96c8afa9743480993c57f6d0ed0177a5bbbe84dc8ceb6",
-      "url": "https://github.com/dddddhxwys/xilian-pet/releases/download/v0.4.0/xilian-pet-v0.4.0-slim-model-20261226-2013.zip"
+      "file": "xilian-pet-v0.4.0-slim-model-20261226-2045.zip",
+      "size": 4417554,
+      "sha256": "dde10c775b32a9cbf249be07946ac98bc12b104f7338aa9634f18559b214f5f4",
+      "url": "https://github.com/dddddhxwys/xilian-pet/releases/download/v0.4.0/xilian-pet-v0.4.0-slim-model-20261226-2045.zip"
+    },
+    {
+      "version": "0.4.1",
+      "flavor": "slim-model",
+      "file": "xilian-pet-v0.4.1-slim-model-20261227-0121.zip",
+      "size": 4468142,
+      "sha256": "bcbcc5644ee49c761fe3f6223422982674fc08dea3537d23fe15ce15196cc052",
+      "url": "https://github.com/dddddhxwys/xilian-pet/releases/download/v0.4.1/xilian-pet-v0.4.1-slim-model-20261227-0121.zip"
     },
     {
       "version": "0.4.0",
       "flavor": "theme",
-      "file": "xilian-theme-v0.4.0-20261226-2013.zip",
-      "size": 1618233,
-      "sha256": "8c023fbe15a97f0c21079639ddaa37441d79fb2506e630acd037ae32ec2fe5f3",
-      "url": "https://github.com/dddddhxwys/xilian-pet/releases/download/v0.4.0/xilian-theme-v0.4.0-20261226-2013.zip"
+      "file": "xilian-theme-v0.4.0-20261226-2045.zip",
+      "size": 1647829,
+      "sha256": "dd4ca28ffd993279bd236660dda0d6f0fe41fd4454ab21bb6bad8fd03082e740",
+      "url": "https://github.com/dddddhxwys/xilian-pet/releases/download/v0.4.0/xilian-theme-v0.4.0-20261226-2045.zip"
+    },
+    {
+      "version": "0.4.1",
+      "flavor": "theme",
+      "file": "xilian-theme-v0.4.1-20261227-0121.zip",
+      "size": 1647831,
+      "sha256": "6f04b679b379793ea76a4c5850576adfb1f1db0b5c62f085818ba54f7209322e",
+      "url": "https://github.com/dddddhxwys/xilian-pet/releases/download/v0.4.1/xilian-theme-v0.4.1-20261227-0121.zip"
     }
   ]
 }

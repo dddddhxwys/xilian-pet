@@ -30,6 +30,10 @@ export const SCALE_MAX = 1.6
 export const OPACITY_MIN = 0.3
 export const OPACITY_MAX = 1
 
+/** 侧边气泡停靠位置偏好 */
+export const AGENT_BUBBLE_SIDES = Object.freeze(['auto', 'left', 'right'])
+const AGENT_BUBBLE_SIDE_SET = new Set(AGENT_BUBBLE_SIDES)
+
 /**
  * 默认设置。**冻结**：任何代码都不该改它 —— 要一份可改的副本用 `defaultSettings()`。
  */
@@ -43,10 +47,17 @@ export const DEFAULT_SETTINGS = Object.freeze({
   }),
   behavior: Object.freeze({
     clickInteraction: true, // 点击互动（脸/头顶/秋千）
-    bubble: true, // 气泡提示
+    bubble: true, // 头顶台词气泡提示
+    agentBubble: true, // 侧边显示正在工作的智能体图标气泡
+    agentBubbleSide: 'auto', // 侧边气泡停靠位置偏好：auto / left / right
     approvalViaPet: true, // 审批由桌宠同意（⚠️ 改它要重启 DSH，见设置窗提示）
     blush: true, // 腮红（false = 完全不显示腮红：模型自带那层也藏掉）
     autostart: false, // 开机自动启动（写 HKCU Run + wscript 隐藏拉起，见 autostart.js）
+  }),
+  sources: Object.freeze({
+    dsh: true, // 观测 DSH
+    agy: true, // 观测 Antigravity
+    codex: true, // 观测 Codex
   }),
 })
 
@@ -70,6 +81,7 @@ export function defaultSettings() {
     version: SETTINGS_VERSION,
     appearance: { ...DEFAULT_SETTINGS.appearance },
     behavior: { ...DEFAULT_SETTINGS.behavior },
+    sources: { ...DEFAULT_SETTINGS.sources },
   }
 }
 
@@ -78,7 +90,7 @@ export function defaultSettings() {
  * 任何输入都不抛错：`null` / 数组 / 字符串 / 半个对象 / NaN 全部按"缺失"处理。
  *
  * @param {unknown} raw 从 settings.json 读出来的东西（可能已是坏文件）
- * @returns {{version:number, appearance:{scale:number,opacity:number,mirror:boolean,autoFace:boolean}, behavior:{clickInteraction:boolean,bubble:boolean,approvalViaPet:boolean,blush:boolean,autostart:boolean}}}
+ * @returns {{version:number, appearance:{scale:number,opacity:number,mirror:boolean,autoFace:boolean}, behavior:{clickInteraction:boolean,bubble:boolean,agentBubble:boolean,agentBubbleSide:'auto'|'left'|'right',approvalViaPet:boolean,blush:boolean,autostart:boolean}, sources:{dsh:boolean,agy:boolean,codex:boolean}}}
  */
 export function normalizeSettings(raw) {
   const out = defaultSettings()
@@ -96,9 +108,21 @@ export function normalizeSettings(raw) {
   if (beh !== null && typeof beh === 'object' && !Array.isArray(beh)) {
     out.behavior.clickInteraction = boolOr(beh.clickInteraction, out.behavior.clickInteraction)
     out.behavior.bubble = boolOr(beh.bubble, out.behavior.bubble)
+    out.behavior.agentBubble = boolOr(beh.agentBubble, out.behavior.agentBubble)
+    out.behavior.agentBubbleSide =
+      typeof beh.agentBubbleSide === 'string' && AGENT_BUBBLE_SIDE_SET.has(beh.agentBubbleSide)
+        ? beh.agentBubbleSide
+        : out.behavior.agentBubbleSide
     out.behavior.approvalViaPet = boolOr(beh.approvalViaPet, out.behavior.approvalViaPet)
     out.behavior.blush = boolOr(beh.blush, out.behavior.blush)
     out.behavior.autostart = boolOr(beh.autostart, out.behavior.autostart)
+  }
+
+  const src = raw.sources
+  if (src !== null && typeof src === 'object' && !Array.isArray(src)) {
+    out.sources.dsh = boolOr(src.dsh, out.sources.dsh)
+    out.sources.agy = boolOr(src.agy, out.sources.agy)
+    out.sources.codex = boolOr(src.codex, out.sources.codex)
   }
 
   return out
@@ -106,7 +130,7 @@ export function normalizeSettings(raw) {
 
 /**
  * 序列化成写盘用的 JSON 文本。
- * - 键序固定（version → appearance → behavior，组内顺序也固定）
+ * - 键序固定（version → appearance → behavior → sources，组内顺序也固定）
  * - 2 空格缩进 + **末尾换行**（没换行时 git 会提示 "\ No newline at end of file"）
  * @param {unknown} settings 任意设置对象（会先规范化）
  */
@@ -125,9 +149,16 @@ export function serializeSettings(settings) {
         behavior: {
           clickInteraction: s.behavior.clickInteraction,
           bubble: s.behavior.bubble,
+          agentBubble: s.behavior.agentBubble,
+          agentBubbleSide: s.behavior.agentBubbleSide,
           approvalViaPet: s.behavior.approvalViaPet,
           blush: s.behavior.blush,
           autostart: s.behavior.autostart,
+        },
+        sources: {
+          dsh: s.sources.dsh,
+          agy: s.sources.agy,
+          codex: s.sources.codex,
         },
       },
       null,

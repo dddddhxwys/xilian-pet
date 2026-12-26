@@ -62,27 +62,8 @@ export const EXCLUDED_FILE_PATTERNS = [
   /^docs\/(GPT-SoVITS接入诊断|TTS插件调研报告|机械音重训方案)-2026-11-29\.md$/i,
 ]
 
-/** 伴生主题必需文件（主包与独立主题包共用） */
-export const THEME_REQUIRED_FILES = [
-  'packages/pet-theme/package.json',
-  'packages/pet-theme/index.js',
-  'packages/pet-theme/client.js',
-  'packages/pet-theme/tokens.js',
-  'packages/pet-theme/theme-css.js',
-  'packages/pet-theme/runtime.js',
-  'packages/pet-theme/splash.js',
-  'packages/pet-theme/splash-engine.js',
-  'packages/pet-theme/splash-dark-engine.js',
-  'packages/pet-theme/splash-worker.js',
-  'packages/pet-theme/cordis.patch.yml',
-  'packages/pet-theme/assets/cover-base.png',
-  'packages/pet-theme/assets/sun-flames.png',
-  'packages/pet-theme/assets/big-crescent.png',
-  'packages/pet-theme/assets/small-crescent.png',
-  'packages/pet-theme/assets/star6.png',
-  'packages/pet-theme/assets/letter-portrait.webp',
-]
-
+import { THEME_REQUIRED_FILES } from './theme-files.mjs'
+export { THEME_REQUIRED_FILES }
 /** 独立伴生主题包（--theme-only）的全部文件白名单：轻巧、零 Electron、不混入桌宠 */
 export const THEME_ONLY_FILES = [
   'LICENSE',
@@ -91,6 +72,9 @@ export const THEME_ONLY_FILES = [
   'tools/find-node.cmd',
   'tools/setup-theme.mjs',
   'tools/lib/patch-edit.mjs',
+  'tools/lib/yaml-parser.mjs',
+  'tools/lib/profile-install.mjs',
+  'tools/lib/theme-files.mjs',
   'tools/lib/update-check.mjs',
   ...THEME_REQUIRED_FILES,
 ]
@@ -150,6 +134,11 @@ export function requiredInRelease(options = {}) {
     // ⚠️ 四个 .cmd 全靠它找 Node —— 漏了它，包里入口全部跑不起来
     'tools/find-node.cmd',
     'tools/setup-theme.mjs',
+    'tools/setup.mjs',
+    'tools/lib/patch-edit.mjs',
+    'tools/lib/yaml-parser.mjs',
+    'tools/lib/profile-install.mjs',
+    'tools/lib/theme-files.mjs',
     'package.json',
     ...THEME_REQUIRED_FILES,
     'packages/pet-plugin/package.json',
@@ -187,6 +176,13 @@ export function requiredInRelease(options = {}) {
     'packages/pet-shell/renderer/settings.html',
     'packages/pet-shell/renderer/settings.css',
     'packages/pet-shell/renderer/settings.js',
+    // 侧边「正在工作的 Agent」气泡小窗（独立伴随透明窗，漏了会加载空白/白屏）
+    'packages/pet-shell/agent-icons.js',
+    'packages/pet-shell/agent-bubble-preload.cjs',
+    'packages/pet-shell/renderer/agent-bubble-model.js',
+    'packages/pet-shell/renderer/agent-bubble.html',
+    'packages/pet-shell/renderer/agent-bubble.css',
+    'packages/pet-shell/renderer/agent-bubble.js',
     'packages/pet-shell/sse-link.js',
     'packages/pet-shell/scripts/launch.mjs',
     'tools/setup.mjs',

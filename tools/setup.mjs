@@ -15,18 +15,12 @@
  * ⚠️ 只允许用 `stdio: 'inherit'` 起子进程：受限沙箱下管道 stdio 会 EPERM。
  */
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, readFileSync, writeFileSync, readdirSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync, readdirSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import {
-  addPluginRow,
-  looksLikePluginEntryPath,
-  readPluginRowPath,
-  removePluginRow,
-  ROW_ID,
-} from './lib/patch-edit.mjs'
+import { installProfile, missingThemeFiles } from './lib/profile-install.mjs'
 import { checkForUpdate, formatCheckResult, readLocalRelease } from './lib/update-check.mjs'
 import { planShortcut } from './lib/desktop-shortcut.mjs'
 
@@ -53,7 +47,7 @@ const OFFICIAL = argv.includes('--official')
  */
 const PATCH_ONLY = argv.includes('--patch')
 const NO_THEME = argv.includes('--no-theme')
-const profileArg = argv.find((a) => a.startsWith('--profile='))?.split('=')[1]
+const profileArg = argv.find((a) => a.startsWith('--profile='))?.slice('--profile='.length)
 
 /** 读我们自己包的 name（官方注册表里比对用） */
 function readPackageName() {
@@ -163,6 +157,12 @@ function listProfileDirs() {
 }
 
 const allProfiles = listProfileDirs()
+if (profileArg !== undefined && (!profileArg || basename(profileArg) !== profileArg || ['.', '..'].includes(profileArg) ||
+    !allProfiles.includes(join(profilesRoot, profileArg)))) {
+  bad('找不到指定的 profile，未安装：' + profileArg)
+  process.exit(1)
+}
+if (profileArg !== undefined) allProfiles.splice(0, allProfiles.length, join(profilesRoot, profileArg))
 /** 本次主挂的 profile：显式指定 > desktop > 唯一/第一个 */
 const profileDir =
   (wantedProfile !== null && allProfiles.includes(join(profilesRoot, wantedProfile))
@@ -185,7 +185,8 @@ if (profileDir === null) {
   )
 } else {
   ok(`profile：${profileDir}`)
-  if (allProfiles.length > 1) {
+  if (profileArg !== undefined) line('     仅安装到指定的 profile')
+  else if (allProfiles.length > 1) {
     line(`     这台机器上有 ${allProfiles.length} 个 profile（打 → 的是本次主挂的）：`)
     for (const one of allProfiles) line(`       ${one === profileDir ? '→' : ' '} ${one}`)
     line('     （下面会把**每一个**都挂上，避免挂到没在启动的那一个）')
@@ -228,231 +229,8 @@ const cliReady = cliExe !== '' && existsSync(cliExe)
 //    结果就是 cliReady 永远为假、默认路径白白退回手写 patch）。
 //    Electron（也就是那个 exe）自己能读 asar 内部，所以只要 exe 在就交给它去解析。
 
-// ── ② 挂载 Host 插件 ───────────────────────────────────────────────
-// 三条路径：
-//   · 默认（本机找得到 DSH CLI 时）：走**官方 bundle 注册** → 插件出现在 DSH 插件列表里 ✓
-//   · 默认（找不到 CLI）：退回手写 profile patch（零依赖，但列表里看不到）
-//   · --patch：强制手写 patch；--official：强制官方（找不到 CLI 时提示去界面装）
-// ⚠️ 两条路**只能走一条**：手写行不删就装官方包 → 插件被加载两次（两个实例、
-//    两套 SSE、端口打架）✗ —— 所以走官方时会先把手写行摘掉。
-const WANT_OFFICIAL = OFFICIAL || (!PATCH_ONLY && cliReady)
-line(WANT_OFFICIAL ? '② 官方安装（bundle 注册 → 会出现在 DSH 插件列表里）' : '② 挂载 Host 插件（手写 patch）')
-if (!profileDir) {
-  warn('跳过（上一步没找到 DSH profile）')
-} else if (WANT_OFFICIAL && cliReady) {
-  const pkgName = readPackageName()
-  const pluginDir = join(ROOT, 'packages', 'pet-plugin')
-  const pkgFile = join(profileDir, 'package.json')
-  const profileLeaf = basename(profileDir)
-  const patchFile = join(profileDir, 'cordis.patch.yml')
-
-  // ① 手写行必须先摘掉：手写 + 官方 = 插件被加载两次（两个实例、两套 SSE）
-  const current = existsSync(patchFile) ? readFileSync(patchFile, 'utf8') : null
-  const removal = current === null ? { changed: false } : removePluginRow(current)
-  if (removal.changed && !DRY_RUN) {
-    const backup = `${patchFile}.bak-${new Date().toISOString().replace(/[:.]/g, '-')}`
-    copyFileSync(patchFile, backup)
-    writeFileSync(patchFile, removal.text, 'utf8')
-    ok('已摘掉手写插件行（避免与官方安装**加载两次**）', `备份：${backup}`)
-  } else if (removal.changed) {
-    warn('（dry-run）实际执行时会先摘掉手写插件行，避免加载两次')
-  }
-
-  // ② 用 DSH 自己的 CLI 做官方安装
-  line('  用 DSH 自己的 CLI 登记进插件注册表：')
-  line(`    profile「${profileLeaf}」`)
-  if (DRY_RUN) {
-    warn('（dry-run）不写任何东西 —— 实际执行时会跑上面那条命令，再回读 package.json 校验')
-  } else {
-    const code = run(cliExe, [cliJs, 'plugin', '--profile', profileLeaf, 'add', pluginDir], undefined, {
-      ELECTRON_RUN_AS_NODE: '1',
-    })
-
-    // ③ 不信退出码 —— 回读 package.json 校验（官方安装 = link: 依赖 + bundles 两项都要有）
-    let good = false
-    let detail = ''
-    try {
-      const pkg = JSON.parse(readFileSync(pkgFile, 'utf8'))
-      const dep = pkg?.dependencies?.[pkgName] ?? ''
-      const bundles = pkg?.dsh?.profile?.bundles
-      const listed = Array.isArray(bundles) && bundles.includes(pkgName)
-      good = dep.startsWith('link:') && listed
-      detail = `dependencies["${pkgName}"] = ${dep || '(缺失)'}；bundles 里${listed ? '有' : '**没有**'}`
-    } catch (error) {
-      detail = `读不动 ${pkgFile}：${error.message}`
-    }
-    if (code === 0 && good) {
-      ok('官方安装完成 —— 重启 DSH 后插件会出现在插件列表里 ✓', `      ${detail}`)
-    } else {
-      bad(
-        code === 0 ? '官方安装后回读校验没通过' : `官方安装失败（退出码 ${code}）`,
-        `      ${detail}\n` +
-          '  退路：改用**手写 patch**（零依赖，装在 profile 的 cordis.patch.yml 上）：\n' +
-          '      安装.cmd --patch',
-      )
-    }
-  }
-} else if (OFFICIAL) {
-  const patchFile = join(profileDir, 'cordis.patch.yml')
-  const profilePkg = join(profileDir, 'package.json')
-  const pkgName = readPackageName()
-  // ① 先看官方注册表里有没有我们（官方安装会写进 package.json 的 dsh.profile.bundles）
-  let registered = false
-  try {
-    const pkg = JSON.parse(readFileSync(profilePkg, 'utf8'))
-    const bundles = pkg?.dsh?.profile?.bundles
-    registered = Array.isArray(bundles) && bundles.some((b) => b === pkgName)
-  } catch {
-    /* package.json 读不了/没有 → 当作未注册 */
-  }
-  // ② 手写行必须删掉，否则插件会被**加载两次**（两个实例、两套 SSE、端口打架）
-  const current = existsSync(patchFile) ? readFileSync(patchFile, 'utf8') : null
-  const removal = current === null ? { changed: false } : removePluginRow(current)
-  if (removal.changed && !DRY_RUN) {
-    const backup = `${patchFile}.bak-${new Date().toISOString().replace(/[:.]/g, '-')}`
-    try {
-      copyFileSync(patchFile, backup)
-      writeFileSync(patchFile, removal.text, 'utf8')
-      ok('已移除手写的插件行（并已备份）', `备份：${backup}`)
-    } catch (error) {
-      bad(`移除手写行失败：${error.code ?? ''} ${error.message}`, '  请在**你自己的终端**里重跑：node tools/setup.mjs --official')
-    }
-  } else if (removal.changed) {
-    warn('检测到手写行 —— 实际执行时会移除它（先备份）')
-  } else {
-    ok('没有手写行，无需清理')
-  }
-  // ③ 官方安装必须**在 DSH 界面里点**（我没有 plugin_manager 工具，不能替你写注册表）
-  if (registered) {
-    ok(`官方注册表里已有 ${pkgName}`, '插件列表里应该能看到「昔涟桌宠」')
-  } else {
-    warn(
-      `官方注册表里还没有 ${pkgName} —— 需要在 DSH 界面里装一次`,
-      '  DSH → 插件 / 扩展 → 安装 bundle（选本地目录）→ 选中这个文件夹：\n' +
-        `      ${join(ROOT, 'packages', 'pet-plugin')}\n` +
-        '  装完再重跑一次本命令确认（幂等，不会重复）。\n' +
-        '  ⚠️ 不要手改 profile 的 package.json —— 官方要求由 install_bundle 完成。',
-    )
-  }
-} else {
-  const patchFile = join(profileDir, 'cordis.patch.yml')
-  const entry = join(ROOT, 'packages', 'pet-plugin', 'index.js')
-  if (!existsSync(entry)) {
-    bad('插件入口不存在', `期望位置：${entry}\n  发行包不完整？请重新解压。`)
-  } else {
-    const current = readFileSync(patchFile, 'utf8')
-    /**
-     * ⚠️ 光看「有没有那一行」不够：用户换个文件夹解压/运行（很常见）之后，
-     *    那一行还指着**旧路径** —— 旧目录在就"插件从旧副本加载"，被删掉就
-     *    **静默加载不到**（桌宠连不上 DSH、插件列表里也没有）。
-     *    所以要比对**它指向哪个目录**，不一样就改过来。
-     */
-    const mountedEntry = readPluginRowPath(current)
-    const config = { pathPrefix: '/xilian-pet', captureRawShapes: 20, minHoldMs: 500 }
-    /**
-     * ⚠️ 再分一层：官方 bundle 安装留下的行，`name` 是**包名**
-     *    （`@local/xilian-pet-plugin`），不是文件路径。那种行**不属于**手写挂载，
-     *    绝不能按"路径变了"去改 —— 那会改坏官方安装的配置覆盖（实测 dry-run 误报过）。
-     */
-    const mountedIsHandwritten = looksLikePluginEntryPath(mountedEntry)
-
-    if (mountedEntry === entry) {
-      // 把路径打出来：远程排查时"已挂载过，跳过"这句话本身没有信息量，
-      // 而"跳过的是哪个路径"才决定这次到底能不能加载。
-      ok('已挂载过，跳过（幂等）', `      指向：${entry}`)
-    } else if (mountedEntry !== null && !mountedIsHandwritten) {
-      ok(
-        '插件这一行来自**官方 bundle 安装**（name 是包名，不是文件路径）—— 手写挂载不需要，保持原样',
-        `      ${mountedEntry}`,
-      )
-    } else if (DRY_RUN) {
-      warn(
-        mountedEntry === null
-          ? '未挂载 —— 实际执行时会追加插件行并备份原文件'
-          : `插件行指向**别的目录** —— 实际执行时会改到当前目录`,
-        mountedEntry === null ? '' : `      旧：${mountedEntry}\n      新：${entry}`,
-      )
-    } else {
-      // 指向别的目录：先摘掉旧的那一段，再按当前目录追加（两个纯函数都已自测）
-      const base = mountedEntry === null ? current : removePluginRow(current).text
-      const { text, changed } = addPluginRow(base, { rowId: ROW_ID, pluginEntry: entry, config })
-      if (!changed) {
-        ok('已挂载过，跳过（幂等）')
-      } else {
-        const backup = `${patchFile}.bak-${new Date().toISOString().replace(/[:.]/g, '-')}`
-        try {
-          copyFileSync(patchFile, backup)
-          writeFileSync(patchFile, text, 'utf8')
-          if (mountedEntry === null) {
-            ok('已写入插件行（并已备份原文件）', `备份：${backup}`)
-          } else {
-            ok(
-              '插件行原本指着**别的目录**，已改到当前目录（并已备份原文件）',
-              `      旧：${mountedEntry}\n      新：${entry}\n      备份：${backup}`,
-            )
-          }
-        } catch (error) {
-          bad(
-            `写入失败：${error.code ?? ''} ${error.message}`,
-            '  目标目录在工作区之外，可能被沙箱或权限拦住了。\n' +
-              '  请在**你自己的终端**里重跑这条命令：node tools/setup.mjs',
-          )
-        }
-      }
-    }
-  }
-}
-
-// ── ②b 其它 profile 也顺手挂上 ────────────────────────────────────────
-// 为什么：我们**无法知道** DSH 实际启动的是哪个 profile（它没写在任何我们能读的地方）。
-// 与其猜，不如把每个有 patch 文件的 profile 都挂上 —— DSH 桌面端同时只跑一个，
-// 所以不会出现"双实例"。实现方式是**带 --profile 重新跑一遍自己**，
-// 这样每个 profile 都走完全相同的、已被自测覆盖的代码路径（幂等）。
-if (!DRY_RUN && !onlyThisProfile && allProfiles.length > 1) {
-  const modeArgs = OFFICIAL ? ['--official'] : PATCH_ONLY ? ['--patch'] : []
-  for (const other of allProfiles) {
-    if (other === profileDir) continue
-    line(`  ↻ 也挂到 profile「${basename(other)}」（无法确定 DSH 启动的是哪个，索性都挂）`)
-    const code = run(process.execPath, [
-      fileURLToPath(import.meta.url),
-      `--profile=${basename(other)}`,
-      '--only-this-profile',
-      ...(NO_THEME ? ['--no-theme'] : []),
-      ...modeArgs,
-    ])
-    if (code !== 0) warn(`profile「${basename(other)}」那一次返回了 ${code}`)
-  }
-  line('')
-}
-line('')
-
-// ── ②c 顺带挂载伴生主题（packages/pet-theme，存在且未传 --no-theme 时）────
-if (!onlyThisProfile) {
-  line('②c 伴生主题（忆晶珍珠 / δ-me13）')
-  const themePkg = join(ROOT, 'packages', 'pet-theme', 'package.json')
-  if (NO_THEME) {
-    ok('已传 --no-theme，跳过伴生主题安装')
-  } else if (profileMissing || !profileDir) {
-    warn('跳过（没找到 DSH profile）')
-  } else if (!existsSync(themePkg)) {
-    warn('当前包不含伴生主题（packages/pet-theme），跳过')
-  } else {
-    const themeArgs = [
-      join(ROOT, 'tools', 'setup-theme.mjs'),
-      '--embedded',
-      ...(DRY_RUN ? ['--dry-run'] : []),
-      ...(OFFICIAL ? ['--official'] : PATCH_ONLY ? ['--patch'] : []),
-      ...(wantedProfile !== null ? [`--profile=${wantedProfile}`] : []),
-    ]
-    const code = run(process.execPath, themeArgs, 'node tools/setup-theme.mjs --embedded')
-    if (code === 0) ok('伴生主题安装流程完成（重启 DSH 生效；不想用可在 DSH 插件列表关闭）')
-    else warn(`伴生主题安装返回退出码 ${code}（不影响桌宠运行，可单独双击 安装主题.cmd 重试）`)
-  }
-  line('')
-}
-
-// ── ③ 渲染端 vendor ────────────────────────────────────────────────
-line('③ 渲染端 vendor（pixi + Cubism Core）')
+// ── ② 渲染端 vendor ────────────────────────────────────────────────
+line('② 渲染端 vendor（pixi + Cubism Core）')
 const vendorDir = join(ROOT, 'packages', 'pet-shell', 'renderer', 'vendor')
 const vendorFiles = [
   'pixi.min.js',
@@ -475,10 +253,12 @@ if (missingVendor.length === 0) {
 }
 line('')
 
-// ── ④ Electron 二进制 ──────────────────────────────────────────────
-line('④ Electron 二进制')
+// ── ③ Electron 二进制 ──────────────────────────────────────────────
+line('③ Electron 二进制')
 const electronExe = join(ROOT, 'node_modules', 'electron', 'dist', process.platform === 'win32' ? 'electron.exe' : 'electron')
-if (existsSync(electronExe)) {
+if (existsSync(electronExe) && (!statSync(electronExe).isFile() || statSync(electronExe).size === 0)) {
+  bad('Electron 文件损坏，请重新解压或重新下载')
+} else if (existsSync(electronExe)) {
   ok('已就绪')
 } else if (DRY_RUN) {
   warn('没有，需要下载（约 100 MB）', '（dry-run）实际执行时会自动下载（走华为云镜像）')
@@ -489,6 +269,100 @@ if (existsSync(electronExe)) {
   else bad('下载失败', '网络不通？可以重跑一次安装；或手动运行：node tools/fetch-electron.mjs')
 }
 line('')
+
+// 下载和必需文件检查先于用户配置写入，失败后不会把旧挂载指向半个安装包。
+if (!NO_THEME && profileDir && existsSync(join(ROOT, 'packages', 'pet-theme', 'package.json'))) {
+  const missing = missingThemeFiles(ROOT)
+  if (missing.length) bad('伴生主题文件不完整，请重新解压', missing.join(', '))
+}
+if (counts.fail > 0) {
+  line('安装前检查未通过，未修改 DSH 配置。')
+  process.exit(1)
+}
+
+// ── ④ 挂载 Host 插件 ───────────────────────────────────────────────
+// 三条路径：
+//   · 默认（本机找得到 DSH CLI 时）：走**官方 bundle 注册** → 插件出现在 DSH 插件列表里 ✓
+//   · 默认（找不到 CLI）：退回手写 profile patch（零依赖，但列表里看不到）
+//   · --patch：强制手写 patch；--official：强制官方（找不到 CLI 时提示去界面装）
+// 官方模式在校验 CLI 注册结果后，才把手写挂载迁移为配置覆盖。
+const WANT_OFFICIAL = OFFICIAL || (!PATCH_ONLY && cliReady)
+line(WANT_OFFICIAL ? '④ 官方安装（bundle 注册 → 会出现在 DSH 插件列表里）' : '④ 挂载 Host 插件（手写 patch）')
+if (!profileDir) {
+  warn('跳过（上一步没找到 DSH profile）')
+} else {
+  const packageName = readPackageName()
+  const packageDir = join(ROOT, 'packages', 'pet-plugin')
+  const register = cliReady ? () => run(cliExe,
+    [cliJs, 'plugin', '--profile', basename(profileDir), 'add', packageDir],
+    undefined, { ELECTRON_RUN_AS_NODE: '1' }) : undefined
+  try {
+    const result = installProfile({ profileDir, packageDir, packageName,
+      official: WANT_OFFICIAL, register, dryRun: DRY_RUN })
+    if (DRY_RUN) {
+      warn('（dry-run）未写入，' + (result.changed ? '将备份并更新配置' : '无需改写配置'))
+    } else {
+      if (result.migrated) ok('已将旧目录的桌宠设置复制到新目录')
+      ok(result.bundle ? '官方 bundle 安装已确认，重启 DSH 后生效'
+        : result.changed ? '已更新插件挂载，原设置已保留' : '插件已挂载，跳过',
+        result.backup ? '备份：' + result.backup : packageDir)
+    }
+  } catch (error) {
+    bad(error.message, OFFICIAL && !cliReady ? '没有找到 DSH CLI，请从 DSH 插件页安装 ' + packageDir : '请核对 profile 后重试。')
+  }
+}
+
+// ── ④b 其它 profile 也顺手挂上 ────────────────────────────────────────
+// 为什么：我们**无法知道** DSH 实际启动的是哪个 profile（它没写在任何我们能读的地方）。
+// 与其猜，不如把每个有 patch 文件的 profile 都挂上 —— DSH 桌面端同时只跑一个，
+// 所以不会出现"双实例"。实现方式是**带 --profile 重新跑一遍自己**，
+// 这样每个 profile 都走完全相同的、已被自测覆盖的代码路径（幂等）。
+if (!DRY_RUN && !onlyThisProfile && allProfiles.length > 1) {
+  const modeArgs = OFFICIAL ? ['--official'] : PATCH_ONLY ? ['--patch'] : []
+  for (const other of allProfiles) {
+    if (other === profileDir) continue
+    line(`  ↻ 也挂到 profile「${basename(other)}」（无法确定 DSH 启动的是哪个，索性都挂）`)
+    const code = run(process.execPath, [
+      fileURLToPath(import.meta.url),
+      `--profile=${basename(other)}`,
+      '--only-this-profile',
+      ...(NO_THEME ? ['--no-theme'] : []),
+      ...modeArgs,
+    ])
+    if (code !== 0) bad('profile「' + basename(other) + '」安装失败，退出码 ' + code)
+  }
+  line('')
+}
+line('')
+
+// ── ④c 顺带挂载伴生主题（packages/pet-theme，存在且未传 --no-theme 时）────
+if (onlyThisProfile) process.exit(counts.fail ? 1 : 0)
+{
+  line('④c 伴生主题（忆晶珍珠 / δ-me13）')
+  const themePkg = join(ROOT, 'packages', 'pet-theme', 'package.json')
+  if (NO_THEME) {
+    ok('已传 --no-theme，跳过伴生主题安装')
+  } else if (counts.fail > 0) {
+    warn('前面的挂载失败，跳过伴生主题，保留原配置')
+  } else if (profileMissing || !profileDir) {
+    warn('跳过（没找到 DSH profile）')
+  } else if (!existsSync(themePkg)) {
+    warn('当前包不含伴生主题（packages/pet-theme），跳过')
+  } else {
+    const themeArgs = [
+      join(ROOT, 'tools', 'setup-theme.mjs'),
+      '--embedded',
+      ...(DRY_RUN ? ['--dry-run'] : []),
+      ...(OFFICIAL ? ['--official'] : PATCH_ONLY ? ['--patch'] : []),
+      ...(profileArg !== undefined ? ['--profile=' + profileArg] : []),
+    ]
+    const code = run(process.execPath, themeArgs, 'node tools/setup-theme.mjs --embedded')
+    if (code !== 0) bad('伴生主题安装失败，桌宠可单独运行。请检查日志并运行 安装主题.cmd 重试。')
+    else if (DRY_RUN) warn('（dry-run）未执行伴生主题安装')
+    else ok('伴生主题安装流程完成，重启 DSH 生效')
+  }
+  line('')
+}
 
 // ── ⑤ Live2D 模型 ─────────────────────────────────────────────────
 line('⑤ Live2D 模型')

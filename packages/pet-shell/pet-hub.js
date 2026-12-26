@@ -53,6 +53,7 @@ function makeKey(source, sessionId) {
  * @param {(menuData:object)=>void} [opts.onMenuChange] 多源数据变化回调（菜单开着时实时刷新）
  * @param {()=>number} [opts.now]                      时间函数（测试可注入）
  * @param {number} [opts.staleRunningMs]               非 DSH 来源多久无更新自动降回 idle（默认 90s）
+ * @param {number} [opts.codexRunningMs]               Codex 两次写日志之间允许的静默时间
  * @param {number} [opts.doneDecayMs]                  非 DSH 的 done 态在全局状态保留多久（默认 45s）
  */
 export function createPetHub({
@@ -61,6 +62,7 @@ export function createPetHub({
   onUrgentChange = () => {},
   now = () => Date.now(),
   staleRunningMs = 90_000,
+  codexRunningMs = staleRunningMs,
   doneDecayMs = 45_000,
 } = {}) {
   /** @type {Map<string, {id:string, name:string, online:boolean, reconnecting:boolean, detail:string, updatedAt:number}>} */
@@ -70,7 +72,7 @@ export function createPetHub({
     ['codex', { id: 'codex', name: 'Codex', online: false, reconnecting: false, detail: 'Codex · 等待活动', updatedAt: 0 }],
   ])
 
-  /** @type {Map<string, {source:string, sessionId:string, title:string, state:string, activity:string, lastActivityAt:number, updatedAt:number}>} */
+  /** @type {Map<string, {source:string, sessionId:string, parentThreadId?:string, title:string, state:string, activity:string, lastActivityAt:number, updatedAt:number}>} */
   const sessions = new Map()
   /** @type {Map<string, {id:string, source:string, kind:string, tag?:string, title:string, detail?:string, canDecideInline:boolean}>} */
   const urgents = new Map()
@@ -78,6 +80,7 @@ export function createPetHub({
   const collabs = new Map()
 
   let dshTokens = null
+  let dshAggregate = null
   let dshLink = { connected: false }
   let lastGlobalState = 'idle'
   let lastEmittedActivity = ''
@@ -116,8 +119,9 @@ export function createPetHub({
   /**
    * 同步 DSH 的全量会话快照（来自 /state 或 SSE）。
    */
-  function syncDshSnapshot({ sessions: dshList = [], tokens = null, link = null } = {}) {
+  function syncDshSnapshot({ sessions: dshList = [], tokens = null, link = null, state = null } = {}) {
     const ts = now()
+    dshAggregate = VALID_STATES.has(state) ? state : null
     if (tokens !== undefined) dshTokens = tokens
     if (link !== null) dshLink = link
 
@@ -144,9 +148,34 @@ export function createPetHub({
     emitUpdates(null)
   }
 
-  /**
-   * 接收单条标准化事件（来自 Codex / Antigravity watcher 或 HTTP POST /ingest）。
-   */
+  // SSE 重连、渲染端晚就绪时也使用同一个聚合状态，保留快照里的 tokens 等字段。
+  function getRendererFrame(frame = { type: 'state' }) {
+    return { ...frame, state: lastGlobalState }
+  }
+
+  function syncDshFrame(frame, link) {
+    if (frame.type === 'snapshot') {
+      syncDshSnapshot({ ...frame, sessions: Array.isArray(frame.sessions) ? frame.sessions : [], link })
+    } else if (frame.type === 'state' && frame.sessionId) {
+      ingestEvent({ ...frame, source: 'dsh' })
+    } else if (frame.type === 'state') {
+      // reducer.evaluate 发的是全局状态，无 sessionId。它比快照里的旧会话状态新。
+      dshAggregate = normalizeState(frame.state)
+      if (frame.tokens !== undefined) dshTokens = frame.tokens
+      lastGlobalState = computeGlobalState() // 本帧由主进程直接转发，不再重复推送
+    } else {
+      return frame
+    }
+    return getRendererFrame(frame)
+  }
+
+  function isExpired(source, state, age) {
+    if (source === 'dsh') return false
+    if (state === 'running') return age > (source === 'codex' ? codexRunningMs : staleRunningMs)
+    return state === 'done' && age > doneDecayMs
+  }
+
+  /** 接收单条标准化事件（来自 Codex / Antigravity watcher 或 HTTP POST /ingest）。 */
   function ingestEvent(ev) {
     if (!ev || typeof ev !== 'object') return { ok: false, error: 'invalid-payload' }
     const source = typeof ev.source === 'string' && ev.source.trim() !== '' ? ev.source.trim().toLowerCase() : ''
@@ -170,17 +199,16 @@ export function createPetHub({
       const nextTitle = typeof ev.title === 'string' && ev.title !== '' ? ev.title : prev?.title ?? ev.sessionId
 
       // 历史旧事件防护：非 DSH 来源刚启动首次扫到陈年日志时，已过期的 running/done 直接归为 idle，不弹假气泡
-      if (source !== 'dsh') {
-        const age = now() - ts
-        if ((nextState === 'running' && age > staleRunningMs) || (nextState === 'done' && age > doneDecayMs)) {
-          nextState = 'idle'
-          nextActivity = '空闲'
-        }
+      if (isExpired(source, nextState, now() - ts)) {
+        nextState = 'idle'
+        nextActivity = '空闲'
       }
 
+      if (source === 'dsh') dshAggregate = null
       sessions.set(key, {
         source,
         sessionId: ev.sessionId,
+        parentThreadId: typeof ev.parentThreadId === 'string' ? ev.parentThreadId : prev?.parentThreadId,
         title: nextTitle,
         state: nextState,
         activity: nextActivity,
@@ -271,13 +299,7 @@ export function createPetHub({
     const ts = now()
     let changed = false
     for (const item of sessions.values()) {
-      if (item.source === 'dsh') continue // DSH 由自身状态机与 SSE 权威驱动
-      const age = ts - item.lastActivityAt
-      if (item.state === 'running' && age > staleRunningMs) {
-        item.state = 'idle'
-        item.activity = '空闲'
-        changed = true
-      } else if (item.state === 'done' && age > doneDecayMs) {
+      if (isExpired(item.source, item.state, ts - item.lastActivityAt)) {
         item.state = 'idle'
         item.activity = '空闲'
         changed = true
@@ -288,8 +310,8 @@ export function createPetHub({
   }
 
   function computeGlobalState() {
-    let best = 'idle'
-    let bestP = 0
+    let best = dshAggregate ?? 'idle'
+    let bestP = HUB_STATE_PRIORITY[best]
 
     for (const u of urgents.values()) {
       const st = u.kind === 'approval' ? 'approval' : 'question'
@@ -301,6 +323,10 @@ export function createPetHub({
     }
 
     for (const s of sessions.values()) {
+      if (s.source === 'dsh' && dshAggregate !== null) continue
+      // 子线程的完成记录留在菜单里，父任务仍在运行时不切换到完成动作。
+      if (s.source === 'codex' && s.state === 'done' && s.parentThreadId &&
+          sessions.get(makeKey('codex', s.parentThreadId))?.state === 'running') continue
       const p = HUB_STATE_PRIORITY[s.state] ?? 0
       if (p > bestP) {
         best = s.state
@@ -377,6 +403,8 @@ export function createPetHub({
   return {
     setSourceStatus,
     syncDshSnapshot,
+    syncDshFrame,
+    getRendererFrame,
     ingestEvent,
     setUrgent,
     resolveUrgent,

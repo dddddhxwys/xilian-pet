@@ -14,17 +14,12 @@
  *   node tools/setup-theme.mjs --official       强制走官方 bundle 注册
  */
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import {
-  addPluginRow,
-  looksLikePluginEntryPath,
-  readPluginRowPath,
-  removePluginRow,
-} from './lib/patch-edit.mjs'
+import { installProfile, missingThemeFiles } from './lib/profile-install.mjs'
 import { readLocalRelease } from './lib/update-check.mjs'
 
 export const THEME_ROW_ID = 'xilian-theme'
@@ -44,7 +39,7 @@ const OFFICIAL = argv.includes('--official')
 const PATCH_ONLY = argv.includes('--patch')
 const EMBEDDED = argv.includes('--embedded')
 const onlyThisProfile = argv.includes('--only-this-profile')
-const profileArg = argv.find((a) => a.startsWith('--profile='))?.split('=')[1]
+const profileArg = argv.find((a) => a.startsWith('--profile='))?.slice('--profile='.length)
 
 function readThemePackageName() {
   try {
@@ -113,16 +108,11 @@ if (!EMBEDDED) {
 }
 
 const themeDir = join(ROOT, 'packages', 'pet-theme')
-const themeEntry = join(themeDir, 'index.js')
-const themeClient = join(themeDir, 'client.js')
-if (!existsSync(themeEntry) || !existsSync(themeClient)) {
-  bad(
-    '伴生主题文件不完整',
-    `期望存在：${themeEntry} 与 ${themeClient}\n  请重新解压发行包，或在仓库内先跑 node tools/build-theme-client.mjs。`,
-  )
+const missing = missingThemeFiles(ROOT)
+if (missing.length) {
+  bad('伴生主题文件不完整，请重新解压', missing.join(', '))
   process.exit(1)
 }
-
 const dshHome = process.env.DSH_HOME ?? join(homedir(), '.dsh')
 const profilesRoot = join(dshHome, 'profiles')
 const wantedProfile = profileArg ?? process.env.DSH_PROFILE ?? null
@@ -147,6 +137,12 @@ function listProfileDirs() {
 }
 
 const allProfiles = listProfileDirs()
+if (profileArg !== undefined && (!profileArg || basename(profileArg) !== profileArg || ['.', '..'].includes(profileArg) ||
+    !allProfiles.includes(join(profilesRoot, profileArg)))) {
+  bad('找不到指定的 profile，未安装：' + profileArg)
+  process.exit(1)
+}
+if (profileArg !== undefined) allProfiles.splice(0, allProfiles.length, join(profilesRoot, profileArg))
 const profileDir =
   (wantedProfile !== null && allProfiles.includes(join(profilesRoot, wantedProfile))
     ? join(profilesRoot, wantedProfile)
@@ -195,114 +191,22 @@ if (!EMBEDDED) {
   line(WANT_OFFICIAL ? '② 官方安装（bundle 注册 → 出现在 DSH 插件列表里）' : '② 挂载伴生主题（手写 patch）')
 }
 
-const pkgName = readThemePackageName()
-const pkgFile = join(profileDir, 'package.json')
-const profileLeaf = basename(profileDir)
-const patchFile = join(profileDir, 'cordis.patch.yml')
-
-if (WANT_OFFICIAL && cliReady) {
-  const current = existsSync(patchFile) ? readFileSync(patchFile, 'utf8') : null
-  const removal = current === null ? { changed: false } : removePluginRow(current, THEME_ROW_ID)
-  if (removal.changed && !DRY_RUN) {
-    const backup = `${patchFile}.bak-${new Date().toISOString().replace(/[:.]/g, '-')}`
-    copyFileSync(patchFile, backup)
-    writeFileSync(patchFile, removal.text, 'utf8')
-    ok('已摘掉旧的手写主题行（避免与官方安装加载两次）', `备份：${backup}`)
-  } else if (removal.changed) {
-    warn('（dry-run）实际执行时会先摘掉手写主题行，避免加载两次')
-  }
-
+const packageName = readThemePackageName()
+const register = cliReady ? () => run(cliExe,
+  [cliJs, 'plugin', '--profile', basename(profileDir), 'add', themeDir],
+  undefined, { ELECTRON_RUN_AS_NODE: '1' }) : undefined
+try {
+  const result = installProfile({ profileDir, packageDir: themeDir, packageName,
+    rowId: THEME_ROW_ID, config: THEME_DEFAULT_CONFIG, official: WANT_OFFICIAL, register, dryRun: DRY_RUN })
   if (DRY_RUN) {
-    warn(`（dry-run）实际执行时会用 DSH CLI 将 ${pkgName} 注册到 profile「${profileLeaf}」`)
+    warn('（dry-run）未写入，' + (result.changed ? '将备份并更新配置' : '无需改写配置'))
   } else {
-    const code = run(cliExe, [cliJs, 'plugin', '--profile', profileLeaf, 'add', themeDir], undefined, {
-      ELECTRON_RUN_AS_NODE: '1',
-    })
-    let good = false
-    let detail = ''
-    try {
-      const pkg = JSON.parse(readFileSync(pkgFile, 'utf8'))
-      const dep = pkg?.dependencies?.[pkgName] ?? ''
-      const bundles = pkg?.dsh?.profile?.bundles
-      const listed = Array.isArray(bundles) && bundles.includes(pkgName)
-      good = dep.startsWith('link:') && listed
-      detail = `dependencies["${pkgName}"] = ${dep || '(缺失)'}；bundles 里${listed ? '有' : '**没有**'}`
-    } catch (error) {
-      detail = `读不动 ${pkgFile}：${error.message}`
-    }
-    if (code === 0 && good) {
-      ok('伴生主题官方安装完成 —— 重启 DSH 后生效 ✓', `      ${detail}`)
-    } else {
-      bad(
-        code === 0 ? '伴生主题官方安装后回读校验没通过' : `伴生主题官方安装失败（退出码 ${code}）`,
-        `      ${detail}\n  退路：运行 安装主题.cmd --patch`,
-      )
-    }
+    ok(result.bundle ? '伴生主题官方安装已确认，重启 DSH 后生效'
+      : result.changed ? '已更新伴生主题挂载，原设置已保留' : '伴生主题已挂载，跳过',
+      result.backup ? '备份：' + result.backup : themeDir)
   }
-} else if (OFFICIAL) {
-  let registered = false
-  try {
-    const pkg = JSON.parse(readFileSync(pkgFile, 'utf8'))
-    const bundles = pkg?.dsh?.profile?.bundles
-    registered = Array.isArray(bundles) && bundles.includes(pkgName)
-  } catch {
-    /* ignore */
-  }
-  const current = existsSync(patchFile) ? readFileSync(patchFile, 'utf8') : null
-  const removal = current === null ? { changed: false } : removePluginRow(current, THEME_ROW_ID)
-  if (removal.changed && !DRY_RUN) {
-    const backup = `${patchFile}.bak-${new Date().toISOString().replace(/[:.]/g, '-')}`
-    copyFileSync(patchFile, backup)
-    writeFileSync(patchFile, removal.text, 'utf8')
-    ok('已移除手写主题行（并已备份）', `备份：${backup}`)
-  }
-  if (registered) {
-    ok(`官方注册表里已有 ${pkgName}`)
-  } else {
-    warn(
-      `官方注册表里还没有 ${pkgName} —— 需要在 DSH 插件页选择本地目录安装：`,
-      `  ${themeDir}`,
-    )
-  }
-} else {
-  const current = readFileSync(patchFile, 'utf8')
-  const mountedEntry = readPluginRowPath(current, THEME_ROW_ID)
-  const mountedIsHandwritten = looksLikePluginEntryPath(mountedEntry)
-
-  if (mountedEntry === themeEntry) {
-    ok('伴生主题已挂载过，跳过（幂等）', `      指向：${themeEntry}`)
-  } else if (mountedEntry !== null && !mountedIsHandwritten) {
-    ok('伴生主题来自官方 bundle 安装 —— 保持原样', `      ${mountedEntry}`)
-  } else if (DRY_RUN) {
-    warn(
-      mountedEntry === null
-        ? '伴生主题未挂载 —— 实际执行时会追加主题行并备份原文件'
-        : '伴生主题行指向别的目录 —— 实际执行时会改到当前目录',
-      mountedEntry === null ? '' : `      旧：${mountedEntry}\n      新：${themeEntry}`,
-    )
-  } else {
-    const base = mountedEntry === null ? current : removePluginRow(current, THEME_ROW_ID).text
-    const { text, changed } = addPluginRow(base, {
-      rowId: THEME_ROW_ID,
-      pluginEntry: themeEntry,
-      config: THEME_DEFAULT_CONFIG,
-    })
-    if (!changed) {
-      ok('伴生主题已挂载过，跳过（幂等）')
-    } else {
-      const backup = `${patchFile}.bak-${new Date().toISOString().replace(/[:.]/g, '-')}`
-      try {
-        copyFileSync(patchFile, backup)
-        writeFileSync(patchFile, text, 'utf8')
-        ok(
-          mountedEntry === null ? '已写入伴生主题行（并已备份原文件）' : '已更新伴生主题路径（并已备份原文件）',
-          `备份：${backup}`,
-        )
-      } catch (error) {
-        bad(`写入失败：${error.code ?? ''} ${error.message}`)
-      }
-    }
-  }
+} catch (error) {
+  bad(error.message, OFFICIAL && !cliReady ? '没有找到 DSH CLI，请从 DSH 插件页安装 ' + themeDir : '请核对 profile 后重试。')
 }
 
 if (!DRY_RUN && !onlyThisProfile && allProfiles.length > 1) {
@@ -319,7 +223,7 @@ if (!DRY_RUN && !onlyThisProfile && allProfiles.length > 1) {
       '--only-this-profile',
       ...modeArgs,
     ])
-    if (code !== 0) warn(`profile「${basename(other)}」返回了 ${code}`)
+    if (code !== 0) bad('profile「' + basename(other) + '」安装失败，退出码 ' + code)
   }
 }
 

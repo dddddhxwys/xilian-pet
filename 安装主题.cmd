@@ -6,38 +6,40 @@ rem  Usage: double-click this file.
 rem  NOTE: Intentionally ASCII-ONLY (comments included).
 rem ============================================================
 
-setlocal enabledelayedexpansion
+rem Keep ! in paths. Read ERRORLEVEL outside the parenthesized block.
+setlocal DisableDelayedExpansion
 cd /d "%~dp0"
 
 set "THEME_LOG=%~dp0install-theme-log.txt"
 
-if not defined THEME_TEE (
-  set "THEME_TEE=1"
-  chcp 65001 >nul
-  echo ============================================================
-  echo  Xilian Companion Theme installer
-  echo.
-  echo  Output is captured to install-theme-log.txt and shown below
-  echo  when finished.
-  echo ============================================================
-  echo.
-  call "%~f0" %* > "%THEME_LOG%" 2>&1
-  set "CODE=!ERRORLEVEL!"
-  type "%THEME_LOG%"
-  echo.
-  if not "!CODE!"=="0" (
-    echo [setup-theme] FAILED ^(exit !CODE!^) - see messages above.
-  ) else (
-    echo [setup-theme] DONE - restart DSH to enable the theme.
-  )
-  echo [setup-theme] Full log saved to: %THEME_LOG%
-  echo.
-  if "%~1"=="" (
-    echo Press any key to close this window...
-    pause >nul
-  )
-  exit /b !CODE!
+if defined THEME_TEE goto :work
+set "THEME_TEE=1"
+chcp 65001 >nul
+echo ============================================================
+echo  Xilian Companion Theme installer
+echo.
+echo  Output is captured to install-theme-log.txt and shown below
+echo  when finished.
+echo ============================================================
+echo.
+call "%~f0" %* > "%THEME_LOG%" 2>&1
+set "CODE=%ERRORLEVEL%"
+type "%THEME_LOG%"
+echo.
+if not "%CODE%"=="0" (
+  echo [setup-theme] FAILED ^(exit %CODE%^) - see messages above.
+) else (
+  echo [setup-theme] DONE - restart DSH to enable the theme.
 )
+echo [setup-theme] Full log saved to: %THEME_LOG%
+echo.
+if "%~1"=="" (
+  echo Press any key to close this window...
+  pause >nul
+)
+exit /b %CODE%
+
+:work
 
 chcp 65001 >nul
 
@@ -62,4 +64,4 @@ echo [setup-theme] node: %PET_NODE%
 echo.
 
 "%PET_NODE%" "tools\setup-theme.mjs" %*
-exit /b !ERRORLEVEL!
+exit /b %ERRORLEVEL%

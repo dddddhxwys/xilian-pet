@@ -3,12 +3,12 @@
   <head>
     <meta charset="utf-8" />
     <!--
-      独立小窗 = 昔涟桌宠的右键状态看板（v2：去掉派活与打断，面向多 Agent 架构重构）。
+      独立小窗 = 昔涟桌宠的右键状态台（v3 · 精密通道，去胶囊化 Architectural Pearl）。
       内容分层：
-        · 头部：头像 + 昔涟 + 全局状态胶囊 + 设置入口（⚙）
-        · 来源栏：各 Agent 连通状态胶囊（状态可视化 + 点击筛选二合一）
+        · 头部：柔方头像 + 双行标题与全局态势 + 设置入口（⚙）
+        · 通道槽：一体式 6px 柔方来源选择器（全部 + 各 Agent 状态与筛选二合一）
         · 主体：按行动优先级渲染（需要你处理 > 协作链路 > 活跃/已完成会话）
-        · 底部：上下文扩展条（仅当 DeepSeek / DSH 在线时挂载峰谷时段 + tokens + 缓存）
+        · 底部：上下文扩展条（仅当 DeepSeek / DSH 在线时挂载峰谷时段 + tokens + 缓存进度条）
     -->
     <meta
       http-equiv="Content-Security-Policy"
@@ -20,17 +20,17 @@
   </head>
   <body>
     <div id="menu">
-      <!-- 1. 头部：全局态势 + 设置 -->
+      <!-- 1. 头部：双行标题与全局态势 + 设置 -->
       <div class="m-hd">
         <img class="m-avatar" src="../../../packages/pet-plugin/icon.webp" alt="昔涟" />
         <div class="m-title-wrap">
-          <span class="m-name">昔涟</span>
-          <span class="m-global-pill" id="globalPill" data-tone="idle">连接中</span>
+          <span class="m-name">昔涟 · 状态台</span>
+          <span class="m-global-status" id="globalPill" data-tone="idle">连接中</span>
         </div>
         <button type="button" id="settingsBtn" class="m-icon-btn" title="设置" aria-label="打开设置">⚙</button>
       </div>
 
-      <!-- 2. Agent 连通胶囊栏（状态 + 筛选二合一） -->
+      <!-- 2. 一体式柔方通道槽（状态 + 筛选二合一） -->
       <div class="m-sources" id="sourceBar"></div>
 
       <!-- 3. 主画布：待处理 / 协作链 / 活跃会话 -->

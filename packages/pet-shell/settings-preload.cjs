@@ -8,6 +8,8 @@ contextBridge.exposeInMainWorld('xilianSettings', {
   patch: (partial) => ipcRenderer.invoke('settings:patch', partial),
   /** 全部恢复默认 */
   reset: () => ipcRenderer.invoke('settings:reset'),
+  /** 把昔涟移回当前屏幕工作区中央 */
+  centerPet: () => ipcRenderer.send('settings:center-pet'),
   /** 关闭设置窗（✕ / 完成 / Esc） */
   close: () => ipcRenderer.send('settings:close'),
 })

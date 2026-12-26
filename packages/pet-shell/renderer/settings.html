@@ -3,10 +3,9 @@
   <head>
     <meta charset="utf-8" />
     <!--
-      设置小窗。
-      入口两个：托盘「设置…」+ 面板右上角 ⚙。
-      阶段 4 先接「外观 · 大小」：滑杆 0.6–1.6，拖动即时生效并写盘。
-      其余项（不透明度 / 镜像 / 行为开关）在后续小步里接进来。
+      设置小窗（方案 2 · 笺顶细线，392×412）。
+      顶部 3 个纯文字下划线 Tab：外观 / 气泡与互动 / 联动与系统。
+      从属与因果关系通过「缩进子行 + 左侧树形引导线 + 动态因果说明 + 联动禁用」清晰表达。
       CSP：只用本地文件、无 eval；头像来自 packages/pet-plugin/icon.webp（file: 放行）。
     -->
     <meta
@@ -18,90 +17,159 @@
   </head>
   <body>
     <div id="settings">
-      <header>
+      <header class="s-hd">
         <img id="avatar" src="../../../packages/pet-plugin/icon.webp" alt="" />
         <b>昔涟 · 设置</b>
         <button type="button" id="close" class="icon" title="关闭（Esc）">✕</button>
       </header>
 
-      <div class="sec">外观</div>
-      <div class="row">
-        <span>大小</span>
-        <div class="ctl">
-          <input type="range" id="scale" min="0.6" max="1.6" step="0.05" value="1" />
-          <b id="scaleVal">1.00×</b>
+      <nav class="s-tabs" role="tablist" aria-label="设置分类">
+        <button type="button" class="s-tab active" role="tab" aria-selected="true" data-tab="look">外观</button>
+        <button type="button" class="s-tab" role="tab" aria-selected="false" data-tab="bubble">气泡与互动</button>
+        <button type="button" class="s-tab" role="tab" aria-selected="false" data-tab="system">联动与系统</button>
+      </nav>
+
+      <div class="s-body">
+        <!-- Tab 1：外观 -->
+        <div class="group-box" data-pane="look">
+          <div class="row">
+            <div class="row-label"><strong>大小</strong></div>
+            <div class="ctl">
+              <input type="range" id="scale" min="0.6" max="1.6" step="0.05" value="1" />
+              <b id="scaleVal">1.00×</b>
+            </div>
+          </div>
+          <div class="row">
+            <div class="row-label"><strong>不透明度</strong></div>
+            <div class="ctl">
+              <input type="range" id="opacity" min="0.3" max="1" step="0.05" value="1" />
+              <b id="opacityVal">100%</b>
+            </div>
+          </div>
+          <div class="row row-parent">
+            <div class="row-label">
+              <strong>自动朝向</strong>
+              <small>跟随鼠标左右转身</small>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="autoFace" checked />
+              <i></i>
+            </label>
+          </div>
+          <div class="row row-sub" id="mirrorRow" data-link-state="inactive">
+            <div class="row-label">
+              <strong>手动左右翻转</strong>
+              <small id="mirrorHint">已由自动朝向接管，关闭上方后可手动控制</small>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="mirror" />
+              <i></i>
+            </label>
+          </div>
+          <div class="row">
+            <div class="row-label"><strong>腮红</strong></div>
+            <label class="switch">
+              <input type="checkbox" id="blush" checked />
+              <i></i>
+            </label>
+          </div>
+        </div>
+
+        <!-- Tab 2：气泡与互动 -->
+        <div class="group-box" data-pane="bubble" hidden>
+          <div class="row row-parent">
+            <div class="row-label">
+              <strong>侧边显示工作中的智能体</strong>
+              <small>在身侧浮现运行中应用原版图标</small>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="agentBubble" checked />
+              <i></i>
+            </label>
+          </div>
+          <div class="row row-sub" id="agentBubbleSideRow" data-link-state="active">
+            <div class="row-label">
+              <strong>侧边气泡位置</strong>
+              <small id="agentBubbleSideHint">贴边时自动翻至另一侧</small>
+            </div>
+            <div class="choice-bar" id="agentBubbleSide" role="radiogroup" aria-label="侧边气泡位置">
+              <button type="button" class="active" data-side="auto">自动</button>
+              <button type="button" data-side="left">左侧</button>
+              <button type="button" data-side="right">右侧</button>
+            </div>
+          </div>
+          <div class="row">
+            <div class="row-label">
+              <strong>头顶台词气泡</strong>
+              <small>工作时轮换显示羽毛笔台词</small>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="bubbleTip" checked />
+              <i></i>
+            </label>
+          </div>
+          <div class="row">
+            <div class="row-label">
+              <strong>点击互动</strong>
+              <small>摸头 / 点脸戴墨镜 / 弹秋千</small>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="clickInteraction" checked />
+              <i></i>
+            </label>
+          </div>
+        </div>
+
+        <!-- Tab 3：联动与系统 -->
+        <div class="group-box" data-pane="system" hidden>
+          <div class="row row-parent">
+            <div class="row-label">
+              <strong>观测智能体</strong>
+              <small id="sourcesHint">决定哪些来源驱动状态台与侧边气泡</small>
+            </div>
+            <div class="src-toggles" id="sourceToggles">
+              <button type="button" class="src-toggle on" data-src="dsh"><i class="sdot"></i>DSH</button>
+              <button type="button" class="src-toggle on" data-src="agy"><i class="sdot"></i>AGY</button>
+              <button type="button" class="src-toggle on" data-src="codex"><i class="sdot"></i>Codex</button>
+            </div>
+          </div>
+          <div class="row row-sub" id="approvalRow" data-link-state="active">
+            <div class="row-label">
+              <strong>审批由桌宠同意</strong>
+              <small id="approvalHint">仅作用于 DSH · 改动需重启 DSH</small>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="approvalViaPet" checked />
+              <i></i>
+            </label>
+          </div>
+          <div class="row">
+            <div class="row-label">
+              <strong>开机自动启动</strong>
+              <small>登录 Windows 后自动出现</small>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="autostart" />
+              <i></i>
+            </label>
+          </div>
+          <div class="row">
+            <div class="row-label"><strong>窗口位置</strong></div>
+            <button type="button" id="centerPet" class="btn-inline">回到中央</button>
+          </div>
+          <div class="row">
+            <div class="row-label"><strong>版本</strong></div>
+            <b id="version">—</b>
+          </div>
         </div>
       </div>
-      <div class="row">
-        <span>不透明度</span>
-        <div class="ctl">
-          <input type="range" id="opacity" min="0.3" max="1" step="0.05" value="1" />
-          <b id="opacityVal">100%</b>
-        </div>
-      </div>
-      <div class="row">
-        <span>左右翻转</span>
-        <label class="switch">
-          <input type="checkbox" id="mirror" />
-          <i></i>
-        </label>
-      </div>
-      <div class="row">
-        <span>自动朝向（跟随鼠标）</span>
-        <label class="switch">
-          <input type="checkbox" id="autoFace" checked />
-          <i></i>
-        </label>
-      </div>
-
-      <div class="sec">行为</div>
-      <div class="row">
-        <span>点击互动（点她会有反应）</span>
-        <label class="switch">
-          <input type="checkbox" id="clickInteraction" checked />
-          <i></i>
-        </label>
-      </div>
-      <div class="row">
-        <span>气泡提示</span>
-        <label class="switch">
-          <input type="checkbox" id="bubbleTip" checked />
-          <i></i>
-        </label>
-      </div>
-      <div class="row">
-        <span>腮红</span>
-        <label class="switch">
-          <input type="checkbox" id="blush" checked />
-          <i></i>
-        </label>
-      </div>
-      <div class="row">
-        <span>开机自动启动<em class="hint">（登录 Windows 后自动出现）</em></span>
-        <label class="switch">
-          <input type="checkbox" id="autostart" />
-          <i></i>
-        </label>
-      </div>
-      <div class="row">
-        <span>审批由桌宠同意<em class="hint">（改动需重启 DSH）</em></span>
-        <label class="switch">
-          <input type="checkbox" id="approvalViaPet" checked />
-          <i></i>
-        </label>
-      </div>
-
-      <div class="sec">关于</div>
-      <div class="row">
-        <span>版本</span>
-        <b id="version">—</b>
-      </div>
-
-      <div class="note" id="note">拖动滑杆即时生效，会记住。</div>
 
       <footer>
-        <button type="button" id="reset" class="ghost">恢复默认</button>
-        <button type="button" id="done" class="primary">完成</button>
+        <span class="note" id="note">拖动或点击即时保存</span>
+        <div class="foot-actions">
+          <button type="button" id="reset" class="ghost">恢复默认</button>
+          <button type="button" id="done" class="primary">完成</button>
+        </div>
       </footer>
     </div>
     <script src="settings.js"></script>

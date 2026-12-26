@@ -16,10 +16,8 @@ rem  Everything printed here is also captured into install-log.txt
 rem  next to this file, so a remote tester can send that one file.
 rem ============================================================
 
-rem Delayed expansion is required: inside the if(...) block below,
-rem %ERRORLEVEL% / %CODE% would be expanded at PARSE time into empty
-rem strings (seen in the wild: "[setup] FAILED (exit )" with no code).
-setlocal enabledelayedexpansion
+rem Keep ! in paths. Read ERRORLEVEL outside the parenthesized block.
+setlocal DisableDelayedExpansion
 cd /d "%~dp0"
 
 set "PET_LOG=%~dp0install-log.txt"
@@ -34,40 +32,41 @@ rem  is COMPLETELY BLANK for the whole run. Reported as "double-clicked
 rem  and nothing happens" by a real tester, who was in fact watching a
 rem  ~100 MB Electron download. The banner below removes that illusion.
 rem ------------------------------------------------------------
-if not defined PET_TEE (
-  set "PET_TEE=1"
-  chcp 65001 >nul
-  echo ============================================================
-  echo  Xilian Pet installer
-  echo.
-  echo  This window stays BLANK while it works. That is normal.
-  echo.
-  echo  All output goes to install-log.txt ^(in this folder^) and is
-  echo  shown here when the run finishes. You can open that file at
-  echo  any time to watch progress.
-  echo.
-  echo  If Electron has to be downloaded ^(about 100 MB^), this can
-  echo  take several minutes. Please leave the window open.
-  echo ============================================================
-  echo.
-  call "%~f0" %* > "%PET_LOG%" 2>&1
-  set "CODE=!ERRORLEVEL!"
-  type "%PET_LOG%"
-  echo.
-  if not "!CODE!"=="0" (
-    echo [setup] FAILED ^(exit !CODE!^) - see the messages above.
-  ) else (
-    echo [setup] DONE - see "next steps" above.
-  )
-  echo [setup] Full log saved to: %PET_LOG%
-  echo.
-  rem only prompt+pause when double-clicked (no arguments)
-  if "%~1"=="" (
-    echo Press any key to close this window...
-    pause >nul
-  )
-  exit /b !CODE!
+if defined PET_TEE goto :work
+set "PET_TEE=1"
+chcp 65001 >nul
+echo ============================================================
+echo  Xilian Pet installer
+echo.
+echo  This window stays BLANK while it works. That is normal.
+echo.
+echo  All output goes to install-log.txt ^(in this folder^) and is
+echo  shown here when the run finishes. You can open that file at
+echo  any time to watch progress.
+echo.
+echo  If Electron has to be downloaded ^(about 100 MB^), this can
+echo  take several minutes. Please leave the window open.
+echo ============================================================
+echo.
+call "%~f0" %* > "%PET_LOG%" 2>&1
+set "CODE=%ERRORLEVEL%"
+type "%PET_LOG%"
+echo.
+if not "%CODE%"=="0" (
+  echo [setup] FAILED ^(exit %CODE%^) - see the messages above.
+) else (
+  echo [setup] DONE - see "next steps" above.
 )
+echo [setup] Full log saved to: %PET_LOG%
+echo.
+rem only prompt+pause when double-clicked (no arguments)
+if "%~1"=="" (
+  echo Press any key to close this window...
+  pause >nul
+)
+exit /b %CODE%
+
+:work
 
 rem ===== from here on: the real work (output is being captured) =====
 chcp 65001 >nul
@@ -126,4 +125,4 @@ echo [setup] node: %PET_NODE%
 echo.
 
 "%PET_NODE%" "tools\setup.mjs" %*
-exit /b !ERRORLEVEL!
+exit /b %ERRORLEVEL%

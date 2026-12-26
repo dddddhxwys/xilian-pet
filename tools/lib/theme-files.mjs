@@ -1,0 +1,20 @@
+/** 伴生主题必需文件（主包与独立主题包共用） */
+export const THEME_REQUIRED_FILES = [
+  'packages/pet-theme/package.json',
+  'packages/pet-theme/index.js',
+  'packages/pet-theme/client.js',
+  'packages/pet-theme/tokens.js',
+  'packages/pet-theme/theme-css.js',
+  'packages/pet-theme/runtime.js',
+  'packages/pet-theme/splash.js',
+  'packages/pet-theme/splash-engine.js',
+  'packages/pet-theme/splash-dark-engine.js',
+  'packages/pet-theme/splash-worker.js',
+  'packages/pet-theme/cordis.patch.yml',
+  'packages/pet-theme/assets/cover-base.png',
+  'packages/pet-theme/assets/sun-flames.png',
+  'packages/pet-theme/assets/big-crescent.png',
+  'packages/pet-theme/assets/small-crescent.png',
+  'packages/pet-theme/assets/star6.png',
+  'packages/pet-theme/assets/letter-portrait.webp',
+]

@@ -97,6 +97,42 @@ export function contentBand(mask, maskWidth, maskHeight, winHeight, threshold = 
 }
 
 /**
+ * 从 alpha 掩码里算出"角色本体"的水平范围（CSS px，相对窗口左）。
+ *
+ * 用途：侧边思考气泡要紧贴**她的本体边缘**，而不是傻傻贴在 260×300 透明窗口的空边外面。
+ *
+ * @param {Uint8Array|Uint8ClampedArray} mask 行优先的 alpha 掩码
+ * @param {number} maskWidth
+ * @param {number} maskHeight
+ * @param {number} winWidth 窗口宽（CSS px / DIP）
+ * @param {number} [threshold] alpha 阈值
+ * @returns {{left:number, right:number, centerX:number}|null}
+ */
+export function contentHorizontalBand(mask, maskWidth, maskHeight, winWidth, threshold = 24) {
+  if (!mask || !maskWidth || !maskHeight || !winWidth) return null
+  let first = -1
+  let last = -1
+  for (let u = 0; u < maskWidth; u++) {
+    let hasPixel = false
+    for (let v = 0; v < maskHeight; v++) {
+      if (mask[v * maskWidth + u] > threshold) {
+        hasPixel = true
+        break
+      }
+    }
+    if (hasPixel) {
+      if (first < 0) first = u
+      last = u
+    }
+  }
+  if (first < 0) return null
+  const scale = winWidth / maskWidth
+  const left = first * scale
+  const right = (last + 1) * scale
+  return { left, right, centerX: (left + right) / 2 }
+}
+
+/**
  * 拖拽态是否该被**强制复位**。
  *
  * 为什么要这条兜底：`draggingNow` 唯一的清零处是渲染端的 `mouseup`。

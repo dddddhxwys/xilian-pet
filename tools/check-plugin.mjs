@@ -22,6 +22,7 @@ import { inflateRawSync, inflateSync } from 'node:zlib'
 import { buildMenuView, computeCardHeight, formatElapsed, formatTokens, sourceBadgeLabel } from '../packages/pet-shell/renderer/menu-model.js'
 import { createPetHub, startHubHttpServer } from '../packages/pet-shell/pet-hub.js'
 import { createCodexWatcher, parseCodexLine } from '../packages/pet-shell/adapters/codex-watcher.js'
+import { checkCodex } from './check-codex.mjs'
 import { createAgyWatcher, extractAgyTitle, parseAgyLine } from '../packages/pet-shell/adapters/agy-watcher.js'
 import { buildFocusPsScript, focusPlanFor } from '../packages/pet-shell/window-focus.js'
 
@@ -171,6 +172,8 @@ import {
   serializeSettings,
 } from '../packages/pet-shell/settings.js'
 import { addPluginRow, looksLikePluginEntryPath, looksLikeProfilePatch, pluginRowSnippet, readPluginRowPath, removePluginRow } from './lib/patch-edit.mjs'
+import { installProfile } from './lib/profile-install.mjs'
+import { checkInstall } from './check-install.mjs'
 import {
   assetApiUrl,
   assetUploadUrl,
@@ -3403,16 +3406,7 @@ check('区分「手写行（文件路径）」与「官方安装行（包名）�
   }
 })
 
-check('安装脚本：换文件夹之后要**改指向**，是官方安装就**别动**', () => {
-  // 两个都是实机踩过的：
-  //  · 只判"有没有那一行" → 用户换文件夹后那行还指旧路径 → 插件静默加载不到
-  //  · 不区分包名与路径 → 会改坏官方 bundle 安装留下的配置覆盖
-  const src = readFileSync(new URL('../tools/setup.mjs', import.meta.url), 'utf8')
-  assert.ok(src.includes('readPluginRowPath'), 'setup.mjs 要比对"那一行指向哪个目录"')
-  assert.ok(src.includes('looksLikePluginEntryPath'), 'setup.mjs 要区分手写行与官方安装行')
-  assert.match(src, /官方 bundle 安装/, '是官方安装时要给出说明，而不是静默跳过')
-  assert.match(src, /插件行原本指着\*\*别的目录\*\*/, '换目录时要报出来它改指向了')
-})
+checkInstall(check, { addPluginRow, removePluginRow, readPluginRowPath, installProfile })
 
 check('多 profile：**逐个都挂上**，而不是猜一个（实机踩过：挂到了没在启动的那个）', () => {
   // 第二个朋友的机器：/xilian-pet/health 404、列表里没有，而安装一路"成功"。
@@ -3425,26 +3419,6 @@ check('多 profile：**逐个都挂上**，而不是猜一个（实机踩过：�
   assert.match(src, /这台机器上有 \$\{allProfiles\.length\} 个 profile/, '要把发现的 profile 全列出来（远程排查全靠它）')
 })
 
-check('默认走 DSH 官方 CLI 安装（进插件列表），找不到才退回手写 patch', () => {
-  // 实测（2026-10-06，本机 desktop profile，先 remove 再 add）：
-  //   dsh plugin --profile desktop add <本地目录>
-  // 会写回 link: 依赖 **并且**把包登记进 dsh.profile.bundles —— 也就是"官方安装"，
-  // 于是插件会出现在 DSH 的插件列表里（手写 patch 永远做不到这点）。
-  const src = readFileSync(new URL('../tools/setup.mjs', import.meta.url), 'utf8')
-  assert.ok(src.includes('PET_DSH_INSTALL'), 'DSH 安装目录由 find-node.cmd 传进来')
-  assert.ok(src.includes("'plugin'") && src.includes("'add'"), '要真的调用 dsh plugin … add')
-  assert.ok(src.includes('ELECTRON_RUN_AS_NODE'), '按 dsh.cmd 的方式起那个 exe（ELECTRON_RUN_AS_NODE=1）')
-  assert.ok(src.includes('PATCH_ONLY'), '--patch 退路必须留着（官方失败时唯一一定能装的路）')
-  assert.ok(/回读/.test(src) && /bundles/.test(src), '装完要回读 package.json 校验，不能只信退出码')
-  // ⚠️ 实测踩过：cli.js 在 **app.asar 内部**，对普通 Node 来说 asar 只是个文件 ——
-  //    任何 existsSync(cliJs) 都恒为 false，会让 cliReady 永远为假、白白退回手写 patch。
-  //    只查**代码行**：注释里正需要写出这个错误写法来解释它，不该被误报。
-  const codeOnly = src
-    .split('\n')
-    .filter((one) => !/^\s*(\/\/|\*|\/\*)/.test(one))
-    .join('\n')
-  assert.ok(!/existsSync\(cliJs\)/.test(codeOnly), '不能用 existsSync(cliJs) 判断 —— asar 是文件不是目录')
-})
 
 check('查找器：**无条件**解析 DSH 安装目录与它自己的 CLI', () => {
   // 默认安装路径要靠这两个变量；以前注册表那段只在"找不到 Node"时才跑，
@@ -4197,7 +4171,16 @@ check('默认设置：三组字段齐全，范围常量符合用户确认值', (
   const d = defaultSettings()
   assert.equal(d.version, SETTINGS_VERSION)
   assert.deepEqual(Object.keys(d.appearance), ['scale', 'opacity', 'mirror', 'autoFace'])
-  assert.deepEqual(Object.keys(d.behavior), ['clickInteraction', 'bubble', 'approvalViaPet', 'blush', 'autostart'])
+  assert.deepEqual(Object.keys(d.behavior), [
+    'clickInteraction',
+    'bubble',
+    'agentBubble',
+    'agentBubbleSide',
+    'approvalViaPet',
+    'blush',
+    'autostart',
+  ])
+  assert.deepEqual(Object.keys(d.sources), ['dsh', 'agy', 'codex'])
   assert.equal(d.appearance.scale, 1, '大小默认 1.0')
   assert.equal(d.appearance.opacity, 1, '不透明度默认 100%')
   assert.equal(d.appearance.mirror, false, '镜像默认关')
@@ -4923,15 +4906,17 @@ check('点击互动开关：主进程推送 + 渲染端守卫 + 拖拽不受影�
 check('设置窗「行为」一节：控件存在 / 按 behavior 分组写盘 / 窗口高度不溢出', () => {
   const html = readFileSync(new URL('../packages/pet-shell/renderer/settings.html', import.meta.url), 'utf8')
   assert.ok(/id="clickInteraction"/.test(html), '设置窗要有 #clickInteraction 开关')
-  assert.ok(/id="bubbleTip"/.test(html), '设置窗要有 #bubbleTip 开关（气泡提示）')
-  assert.ok(/<div class="sec">行为<\/div>/.test(html), '要有「行为」分组标题')
+  assert.ok(/id="bubbleTip"/.test(html), '设置窗要有 #bubbleTip 开关（头顶台词气泡）')
+  assert.ok(/id="agentBubble"/.test(html), '设置窗要有 #agentBubble 开关（侧边智能体图标）')
+  assert.ok(/data-tab="bubble"/.test(html), '设置窗要有「气泡与互动」页签')
   const js = readFileSync(new URL('../packages/pet-shell/renderer/settings.js', import.meta.url), 'utf8')
   assert.ok(/wireToggle\(clickInteractionEl, 'behavior', 'clickInteraction'/.test(js), '要按 behavior 分组写盘（不能写进 appearance）')
   assert.ok(/wireToggle\(bubbleTipEl, 'behavior', 'bubble'/.test(js), '气泡开关也要按 behavior 分组写盘')
+  assert.ok(/wireToggle\(agentBubbleEl, 'behavior', 'agentBubble'/.test(js), '侧边智能体气泡开关要按 behavior 分组写盘')
   assert.ok(/state\.settings\?\.behavior/.test(js), 'paint 要回填 behavior 状态')
   const main = readFileSync(new URL('../packages/pet-shell/main.js', import.meta.url), 'utf8')
   const height = Number(main.match(/const SETTINGS_HEIGHT = (\d+)/)?.[1])
-  assert.ok(height >= 476, `加「行为 · 气泡提示」后窗口高度至少 476（实测每行≈40px），实际 ${height}`)
+  assert.ok(height >= 380, `分 Tab 设置窗高度至少 380，实际 ${height}`)
 })
 
 check('气泡开关：渲染端守卫 + 调试注入通道 + 设置窗回填', () => {
@@ -5017,7 +5002,7 @@ check('审批由桌宠同意：来源优先级（profile > 设置窗 > 默认）
   assert.ok(/重启 DSH 后生效/.test(js), '保存后的提示也要提醒重启 DSH')
   const main = readFileSync(new URL('../packages/pet-shell/main.js', import.meta.url), 'utf8')
   const height = Number(main.match(/const SETTINGS_HEIGHT = (\d+)/)?.[1])
-  assert.ok(height >= 516, `加这一行后设置窗高度至少 516，实际 ${height}`)
+  assert.ok(height >= 380, `分 Tab 设置窗高度至少 380，实际 ${height}`)
   // ⑥ 发行包必须带上新模块（漏了就是"插件启动直接 import 失败"）
   const release = readFileSync(new URL('../tools/lib/release-files.mjs', import.meta.url), 'utf8')
   assert.ok(/packages\/pet-plugin\/approval-config\.js/.test(release), '发行包必需清单要加 approval-config.js')
@@ -5337,6 +5322,39 @@ check('menu-model v2：多 Agent 筛选与 DeepSeek 上下文条按需隐身', (
   assert.equal(sourceBadgeLabel('agy'), 'AGY')
   assert.equal(formatTokens(124_000), '12.4 万')
   assert.equal(formatElapsed(now - 95_000, now, 'elapsed'), '1m 35s')
+
+  // DSH 断线或上游标记 reconnecting 时，面板不再展示刺眼的「重连中」红点/文案，统一按离线展示
+  const disconnectedView = buildMenuView(
+    {
+      sessions: [],
+      urgent: [],
+      collabs: [],
+      link: { connected: false, error: 'ECONNREFUSED' },
+    },
+    {},
+    now,
+  )
+  assert.equal(disconnectedView.sources[0].status, 'offline')
+  assert.equal(disconnectedView.globalPill.tone, 'idle')
+  assert.equal(disconnectedView.globalPill.text, '未连接')
+  assert.equal(disconnectedView.generalFooter, '等待 Agent 连接…')
+
+  const normalizedReconnecting = buildMenuView(
+    {
+      sources: [
+        { id: 'dsh', name: 'DSH', status: 'reconnecting', activeCount: 0 },
+        { id: 'codex', name: 'Codex', status: 'online', activeCount: 0 },
+      ],
+      sessions: [],
+      urgent: [],
+      collabs: [],
+    },
+    {},
+    now,
+  )
+  assert.equal(normalizedReconnecting.sources[0].status, 'offline')
+  assert.equal(normalizedReconnecting.globalPill.text, '全部空闲')
+  assert.equal(normalizedReconnecting.generalFooter, '1 个 Agent 在线观测中')
 })
 
 check('computeCardHeight：窗口被压到 156px 后内容溢出必须算出真实高度（回归实机高度锁死）', () => {
@@ -9269,6 +9287,8 @@ check('Codex 适配器：解析真实 JSONL 行与增量文件追加观测', () 
   }
 })
 
+checkCodex(check, { createCodexWatcher, createPetHub })
+
 check('Antigravity 适配器：解析真实 transcript 行与增量文件追加观测', () => {
   assert.equal(extractAgyTitle('<USER_REQUEST>\n帮我重构桌宠菜单\n</USER_REQUEST>'), '帮我重构桌宠菜单')
 
@@ -9464,6 +9484,297 @@ check('安装主题.cmd 纯 ASCII 卫生与四处版本号/主题 files 清单�
   assert.ok(themePkg.files.includes('assets/*.webp'), 'pet-theme package.json files 必须含 assets/*.webp')
   assert.ok(themePkg.files.includes('splash-engine.js'), 'pet-theme package.json files 必须含 splash-engine.js')
   assert.ok(themePkg.files.includes('splash-dark-engine.js'), 'pet-theme package.json files 必须含 splash-dark-engine.js')
+})
+
+// ── [34] 侧边「正在工作的 Agent」气泡 ──────────────────────────────────
+console.log('\n[34] 侧边「正在工作的 Agent」气泡')
+
+const agentBubbleModelMod = await import('../packages/pet-shell/renderer/agent-bubble-model.js')
+const agentIconsMod34 = await import('../packages/pet-shell/agent-icons.js')
+const placementMod34 = await import('../packages/pet-shell/window-placement.js')
+const petHubMod34 = await import('../packages/pet-shell/pet-hub.js')
+
+check('视图模型：空闲/非运行态不显示；多源 running 按来源聚合去重、合并计数并映射图标 key', () => {
+  const { buildWorkingAgentsView, agentSourceLabel, agentIconKey } = agentBubbleModelMod
+
+  assert.equal(agentSourceLabel('dsh'), 'DSH')
+  assert.equal(agentSourceLabel('agy'), 'AGY')
+  assert.equal(agentSourceLabel('codex'), 'Codex')
+  assert.equal(agentSourceLabel('custom'), 'CUSTOM')
+  assert.equal(agentSourceLabel(''), 'AGENT')
+
+  assert.equal(agentIconKey('dsh'), 'dsh')
+  assert.equal(agentIconKey('agy'), 'agy')
+  assert.equal(agentIconKey('codex'), 'codex')
+  assert.equal(agentIconKey('claude'), 'claude')
+  assert.equal(agentIconKey('unknown-bot'), 'generic')
+
+  // 空数据 / 仅 idle/done/error → visible: false
+  assert.equal(buildWorkingAgentsView(null).visible, false)
+  assert.equal(
+    buildWorkingAgentsView({
+      sessions: [
+        { source: 'dsh', sessionId: 's1', title: '旧任务', state: 'idle', activity: '空闲', lastActivityAt: 100 },
+        { source: 'codex', sessionId: 's2', title: '已完成', state: 'done', activity: '已完成', lastActivityAt: 200 },
+        { source: 'agy', sessionId: 's3', title: '报错', state: 'error', activity: '出错', lastActivityAt: 300 },
+      ],
+    }).visible,
+    false,
+    '没有 running 会话或协作链时侧边气泡必须隐藏',
+  )
+
+  // 多源混合 running：同来源多会话合并为一个图标并累加 count，按最近活跃倒序
+  const view = buildWorkingAgentsView({
+    sessions: [
+      { source: 'dsh', sessionId: 'd1', title: '重构路由', state: 'running', lastActivityAt: 1000 },
+      { source: 'agy', sessionId: 'a1', title: '加侧边气泡', state: 'running', lastActivityAt: 3000 },
+      { source: 'agy', sessionId: 'a1', title: '同 sessionId 重复', state: 'running', lastActivityAt: 9999 },
+      { source: 'agy', sessionId: 'a2', title: '第二条 AGY 任务', state: 'running', lastActivityAt: 4000 },
+      { source: 'codex', sessionId: 'c1', title: 'Codex · repo', state: 'running', lastActivityAt: 2000 },
+      { source: 'dsh', sessionId: 'd2', title: '已完成不入列', state: 'done', lastActivityAt: 5000 },
+    ],
+  })
+  assert.equal(view.visible, true)
+  assert.equal(view.totalCount, 4)
+  assert.equal(view.overflowCount, 0)
+  assert.deepEqual(
+    view.agents.map((a) => `${a.iconKey}:${a.count}`),
+    ['agy:2', 'codex:1', 'dsh:1'],
+    '应按来源聚合去重、保留同来源并发计数，并按最近活跃时间倒序',
+  )
+})
+
+check('视图模型：不同来源超过上限截断并统计 overflowCount；协作链（collabs）纳入显示', () => {
+  const { buildWorkingAgentsView, MAX_VISIBLE_AGENTS } = agentBubbleModelMod
+  const sources = ['dsh', 'agy', 'codex', 'claude', 'bot1', 'bot2']
+  const sessions = sources.map((source, idx) => ({
+    source,
+    sessionId: `s-${idx}`,
+    title: `任务 ${idx}`,
+    state: 'running',
+    lastActivityAt: 1000 + idx * 100,
+  }))
+  const view = buildWorkingAgentsView({
+    sessions,
+    collabs: [{ id: 'col-1', orchestrator: 'dsh', title: '多 Agent 协作' }],
+  })
+  assert.equal(view.visible, true)
+  assert.equal(view.totalCount, sources.length + 1)
+  assert.equal(view.agents.length, MAX_VISIBLE_AGENTS)
+  assert.equal(view.overflowCount, sources.length - MAX_VISIBLE_AGENTS)
+  assert.equal(view.agents[0].iconKey, 'dsh', '有协作链的来源应置顶展示')
+  assert.equal(view.agents[0].count, 2, '同来源的会话与协作链应合并计数')
+})
+
+check('侧边气泡定位：默认放右侧，右侧放不下自动翻左侧，极端边界夹进工作区', () => {
+  const { placeSideBubble } = placementMod34
+  const workArea = { x: 0, y: 0, width: 1920, height: 1040 }
+  const bubbleSize = { width: 196, height: 80 }
+
+  // 1) 屏幕中间 → 放右侧，尖角朝左（side='right'）
+  const pRight = placeSideBubble(workArea, { x: 500, y: 400, width: 260, height: 300 }, bubbleSize, { gap: 6, bodyCenterY: 500 })
+  assert.equal(pRight.side, 'right')
+  assert.equal(pRight.x, 500 + 260 + 6)
+  assert.equal(pRight.y, 500 - 40)
+
+  // 2) 桌宠紧贴屏幕右侧 → 右侧放不下，自动翻到左侧（side='left'）
+  const pLeft = placeSideBubble(workArea, { x: 1650, y: 400, width: 260, height: 300 }, bubbleSize, { gap: 6, bodyCenterY: 500 })
+  assert.equal(pLeft.side, 'left')
+  assert.equal(pLeft.x, 1650 - 196 - 6)
+  assert.equal(pLeft.y, 500 - 40)
+
+  // 2b) 用户显式偏好放左侧（preferredSide='left'）→ 左侧有空间时放左侧，放不下再翻右侧
+  const pPrefLeft = placeSideBubble(workArea, { x: 500, y: 400, width: 260, height: 300 }, bubbleSize, {
+    gap: 6,
+    bodyCenterY: 500,
+    preferredSide: 'left',
+  })
+  assert.equal(pPrefLeft.side, 'left', '显式偏好左侧且左侧有空间时应放左侧')
+  assert.equal(pPrefLeft.x, 500 - 196 - 6)
+  const pPrefLeftFlip = placeSideBubble(workArea, { x: 20, y: 400, width: 260, height: 300 }, bubbleSize, {
+    gap: 6,
+    bodyCenterY: 500,
+    preferredSide: 'left',
+  })
+  assert.equal(pPrefLeftFlip.side, 'right', '偏好左侧但贴左边缘时应自动翻回右侧')
+
+  // 3) 桌宠在极窄屏幕或贴顶/贴底 → 必须夹在工作区内不越界
+  const narrow = { x: 100, y: 50, width: 320, height: 200 }
+  const pClamped = placeSideBubble(narrow, { x: 140, y: 20, width: 260, height: 300 }, bubbleSize, { gap: 6, bodyCenterY: 10 })
+  assert.ok(pClamped.x >= narrow.x + 4 && pClamped.x + bubbleSize.width <= narrow.x + narrow.width - 4,
+    `水平坐标越界：${JSON.stringify(pClamped)}`)
+  assert.ok(pClamped.y >= narrow.y + 4 && pClamped.y + bubbleSize.height <= narrow.y + narrow.height - 4,
+    `竖直坐标越界：${JSON.stringify(pClamped)}`)
+})
+
+check('侧边气泡端到端：Pet Hub 接收多源运行事件自动驱动视图显隐，且主进程接线与发行清单齐备', () => {
+  const { createPetHub } = petHubMod34
+  const { buildWorkingAgentsView } = agentBubbleModelMod
+
+  let latestView = null
+  const hub = createPetHub({
+    now: () => 50_000,
+    onMenuChange: (menuData) => {
+      latestView = buildWorkingAgentsView(menuData)
+    },
+  })
+
+  // 初始无运行中任务
+  hub.setSourceStatus('dsh', { online: true })
+  assert.equal(latestView?.visible, false)
+
+  // Codex 与 AGY 同时开始工作
+  hub.ingestEvent({ source: 'codex', sessionId: 'cx-1', title: 'Codex · pet', state: 'running', activity: '修改了文件', timestamp: 10_000 })
+  hub.ingestEvent({ source: 'agy', sessionId: 'ag-1', title: '侧边气泡开发', state: 'running', activity: '执行了命令', timestamp: 20_000 })
+  assert.equal(latestView?.visible, true)
+  assert.equal(latestView?.totalCount, 2)
+  assert.equal(latestView?.agents[0].iconKey, 'agy')
+  assert.equal(latestView?.agents[1].iconKey, 'codex')
+
+  // 全部结束后自动隐藏
+  hub.ingestEvent({ source: 'codex', sessionId: 'cx-1', state: 'done', activity: '已完成', timestamp: 30_000 })
+  hub.ingestEvent({ source: 'agy', sessionId: 'ag-1', state: 'done', activity: '已完成', timestamp: 31_000 })
+  assert.equal(latestView?.visible, false, '所有 Agent 完成后侧边气泡必须自动隐藏')
+
+  // 主进程关键护栏（点击穿透、不抢焦点、所有侧边气泡函数调用必须有定义、发行清单）
+  const mainSrc = readFileSync(new URL('../packages/pet-shell/main.js', import.meta.url), 'utf8')
+  assert.ok(mainSrc.includes('buildWorkingAgentsView'), 'main.js 必须使用 buildWorkingAgentsView')
+  assert.ok(mainSrc.includes('placeSideBubble'), 'main.js 必须使用 placeSideBubble 计算侧边位置')
+  assert.ok(mainSrc.includes('agentBubbleWin.setIgnoreMouseEvents(true)'), '侧边气泡窗口必须全程点击穿透')
+  assert.ok(mainSrc.includes('focusable: false'), '侧边气泡窗口不得抢占焦点')
+  const bubbleDecls = new Set([...mainSrc.matchAll(/function\s+(\w*AgentBubble\w*)\s*\(/g)].map((m) => m[1]))
+  const bubbleCalls = [...mainSrc.matchAll(/\b([a-z]\w*AgentBubble\w*)\s*\(/g)]
+    .map((m) => m[1])
+    .filter((name) => !bubbleDecls.has(name))
+  assert.deepEqual(bubbleCalls, [], `main.js 存在未定义的侧边气泡函数调用（会中断 whenReady 启动链路）：${bubbleCalls.join(', ')}`)
+
+  const req = requiredInRelease({ withModel: false })
+  for (const rel of [
+    'packages/pet-shell/agent-icons.js',
+    'packages/pet-shell/agent-bubble-preload.cjs',
+    'packages/pet-shell/renderer/agent-bubble-model.js',
+    'packages/pet-shell/renderer/agent-bubble.html',
+    'packages/pet-shell/renderer/agent-bubble.css',
+    'packages/pet-shell/renderer/agent-bubble.js',
+  ]) {
+    assert.ok(req.includes(rel), `发行包必需清单漏掉侧边气泡文件：${rel}`)
+  }
+})
+
+await check('应用图标解析：自动发现本机 DSH / AGY / Codex 路径，提取并缓存原版应用图标，缺失时回退 null', async () => {
+  const { findAgentExeCandidates, createAgentIconResolver } = agentIconsMod34
+  const fakeEnv = { LOCALAPPDATA: 'C:\\Users\\demo\\AppData\\Local', ProgramFiles: 'C:\\Program Files' }
+  const fakeReaddir = (dir) => (dir.endsWith('WindowsApps') ? ['OpenAI.Codex_abc123', 'Other.App'] : [])
+
+  const agyPaths = findAgentExeCandidates('agy', { env: fakeEnv, readdirSync: fakeReaddir })
+  assert.ok(agyPaths.some((p) => p.endsWith('Programs\\antigravity\\Antigravity.exe')), '应包含 Antigravity.exe 候选路径')
+
+  const codexPaths = findAgentExeCandidates('codex', { env: fakeEnv, readdirSync: fakeReaddir })
+  assert.ok(
+    codexPaths.some((p) => p.includes('OpenAI.Codex_abc123') && p.endsWith('chatgpt-desktop.exe')),
+    '应能动态扫描 WindowsApps 下的 OpenAI.Codex_* 包路径',
+  )
+
+  const dshPaths = findAgentExeCandidates('dsh', { env: fakeEnv, readdirSync: fakeReaddir })
+  assert.ok(dshPaths.some((p) => p.endsWith('DeepSeek Harness.exe')), '应包含 DeepSeek Harness.exe 候选路径')
+
+  // 模拟真实提取 + 缓存命中（同一来源只调用一次 getFileIcon）
+  let extractCalls = 0
+  const resolver = createAgentIconResolver({
+    env: fakeEnv,
+    readdirSync: fakeReaddir,
+    existsSync: (p) => p.endsWith('Antigravity.exe'),
+    getFileIcon: async (p) => {
+      extractCalls += 1
+      assert.ok(p.endsWith('Antigravity.exe'))
+      return { isEmpty: () => false, toDataURL: () => 'data:image/png;base64,FAKE_AGY_ICON' }
+    },
+  })
+  assert.equal(resolver.getCached('agy'), undefined)
+  const first = await resolver.resolve('agy')
+  const second = await resolver.resolve('agy')
+  assert.equal(first, 'data:image/png;base64,FAKE_AGY_ICON')
+  assert.equal(second, first)
+  assert.equal(extractCalls, 1, '已缓存来源不得重复调用 getFileIcon')
+  assert.equal(resolver.getCached('agy'), 'data:image/png;base64,FAKE_AGY_ICON')
+
+  // 本机未安装的应用返回 null，不抛错
+  const missingResolver = createAgentIconResolver({
+    env: fakeEnv,
+    readdirSync: fakeReaddir,
+    existsSync: () => false,
+    lstatSync: () => {
+      throw new Error('ENOENT')
+    },
+    getFileIcon: async () => ({ isEmpty: () => false, toDataURL: () => 'data:image/png;base64,NEVER' }),
+  })
+  assert.equal(await missingResolver.resolve('claude'), null)
+  assert.equal(missingResolver.getCached('claude'), null)
+
+  // MSIX App Execution Alias（existsSync=false 但 lstatSync 成功）也必须能命中并提取图标
+  const msixResolver = createAgentIconResolver({
+    env: fakeEnv,
+    readdirSync: fakeReaddir,
+    existsSync: () => false,
+    lstatSync: (p) => {
+      if (p.includes('OpenAI.Codex_abc123') && p.endsWith('chatgpt-desktop.exe')) return { isFile: () => false }
+      throw new Error('ENOENT')
+    },
+    getFileIcon: async () => ({ isEmpty: () => false, toDataURL: () => 'data:image/png;base64,FAKE_CODEX_ICON' }),
+  })
+  assert.equal(await msixResolver.resolve('codex'), 'data:image/png;base64,FAKE_CODEX_ICON')
+})
+
+check('设置新字段：agentBubble / agentBubbleSide / sources 规范化与非法值回退', () => {
+  const s = normalizeSettings({
+    behavior: { agentBubble: false, agentBubbleSide: 'left' },
+    sources: { dsh: true, agy: false, codex: false },
+  })
+  assert.equal(s.behavior.agentBubble, false)
+  assert.equal(s.behavior.agentBubbleSide, 'left')
+  assert.deepEqual(s.sources, { dsh: true, agy: false, codex: false })
+
+  const bad = normalizeSettings({
+    behavior: { agentBubble: 'no', agentBubbleSide: 'top' },
+    sources: { dsh: 0, agy: 'false', codex: null },
+  })
+  assert.equal(bad.behavior.agentBubble, true, '非布尔应回退默认 true')
+  assert.equal(bad.behavior.agentBubbleSide, 'auto', '非法方向应回退默认 auto')
+  assert.deepEqual(bad.sources, { dsh: true, agy: true, codex: true }, '非布尔来源开关应回退默认全开')
+
+  const json = serializeSettings(s)
+  assert.ok(json.includes('"agentBubble": false') && json.includes('"agentBubbleSide": "left"'))
+  assert.ok(json.includes('"sources":') && json.includes('"agy": false'))
+
+  // 设置页从属/因果视觉与禁用联动护栏
+  const settingsHtml = readFileSync(new URL('../packages/pet-shell/renderer/settings.html', import.meta.url), 'utf8')
+  const settingsCss = readFileSync(new URL('../packages/pet-shell/renderer/settings.css', import.meta.url), 'utf8')
+  const settingsJs = readFileSync(new URL('../packages/pet-shell/renderer/settings.js', import.meta.url), 'utf8')
+  for (const id of ['mirrorRow', 'agentBubbleSideRow', 'approvalRow']) {
+    assert.ok(new RegExp(`class="row row-sub"[^>]*id="${id}"`).test(settingsHtml), `从属子行 #${id} 必须标记 .row-sub`)
+  }
+  assert.ok(/\.row-sub::before/.test(settingsCss), 'settings.css 必须用 .row-sub::before 绘制树形引导线表达从属关系')
+  assert.ok(/mirrorEl\.disabled\s*=\s*mirrorControlled/.test(settingsJs), '自动朝向开启时必须真正禁用手动翻转开关')
+  assert.ok(/btn\.disabled\s*=\s*!bubbleEnabled/.test(settingsJs), '侧边气泡关闭时必须真正禁用侧边位置按钮')
+  assert.ok(/function syncRelations\(\)/.test(settingsJs), 'settings.js 必须通过 syncRelations() 同步三组因果文案与状态')
+})
+
+await check('侧边思考气泡：按角色实体水平范围贴近本体，且具备漫画思考气泡双圆尾迹', async () => {
+  const { contentHorizontalBand } = await import('../packages/pet-shell/hit-test.js')
+  // 10×4 掩码，仅第 3..6 列有不透明像素 → 映射到 200px 宽窗口应为 [60, 140]
+  const mask = new Uint8Array(10 * 4)
+  for (let u = 3; u <= 6; u++) mask[1 * 10 + u] = 255
+  const hb = contentHorizontalBand(mask, 10, 4, 200, 24)
+  assert.deepEqual(hb, { left: 60, right: 140, centerX: 100 })
+  assert.equal(contentHorizontalBand(new Uint8Array(40), 10, 4, 200, 24), null, '全透明掩码应返回 null')
+
+  const mainSrc = readFileSync(new URL('../packages/pet-shell/main.js', import.meta.url), 'utf8')
+  assert.ok(mainSrc.includes('contentHorizontalBand('), 'main.js 必须用 contentHorizontalBand 贴近角色本体边缘')
+  const abHtml = readFileSync(new URL('../packages/pet-shell/renderer/agent-bubble.html', import.meta.url), 'utf8')
+  const abCss = readFileSync(new URL('../packages/pet-shell/renderer/agent-bubble.css', import.meta.url), 'utf8')
+  assert.ok(/ab-trail-lg/.test(abHtml) && /ab-trail-sm/.test(abHtml), 'agent-bubble.html 必须有两颗思考小圆泡泡')
+  assert.ok(/\.ab-bubble\[data-side="right"\] \.ab-trail-sm/.test(abCss) && /\.ab-bubble\[data-side="left"\] \.ab-trail-sm/.test(abCss),
+    'agent-bubble.css 必须区分左右两侧的思考小圆泡泡指向')
 })
 
 console.log(`\n${'─'.repeat(56)}`)

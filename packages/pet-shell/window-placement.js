@@ -87,3 +87,76 @@ export function resizeAroundBottomCenter(workArea, bounds, newWidth, newHeight) 
   })
 }
 
+/**
+ * 计算桌宠「侧边气泡」的摆放位置（贴在她右侧，右边放不下自动翻到左侧，再夹进工作区）。
+ *
+ * 返回的 `side`（'right' | 'left'）同时供渲染端决定气泡小尖角朝向：
+ *  - side === 'right'：气泡在她右侧，尖角在气泡左侧指着她；
+ *  - side === 'left' ：气泡在她左侧，尖角在气泡右侧指着她。
+ *
+ * @param {{x:number,y:number,width:number,height:number}} workArea
+ * @param {{x:number,y:number,width:number,height:number}} petBounds
+ * @param {{width:number,height:number}} bubbleSize 卡片本身尺寸（不含阴影留白）
+ * @param {{gap?:number, bodyCenterY?:number|null, margin?:number}} [opts]
+ * @returns {{x:number, y:number, side:'right'|'left'}}
+ */
+export function placeSideBubble(workArea, petBounds, bubbleSize, opts = {}) {
+  const gap = Number.isFinite(opts.gap) ? opts.gap : 6
+  const margin = Number.isFinite(opts.margin) ? opts.margin : 4
+  const preferredSide = opts.preferredSide === 'left' ? 'left' : 'right'
+  const width = Math.max(1, Math.round(bubbleSize?.width ?? 196))
+  const height = Math.max(1, Math.round(bubbleSize?.height ?? 64))
+
+  const rightX = petBounds.x + petBounds.width + gap
+  const leftX = petBounds.x - width - gap
+  const maxRight = workArea.x + workArea.width - margin
+  const minLeft = workArea.x + margin
+
+  let side = preferredSide
+  let rawX = preferredSide === 'left' ? leftX : rightX
+  if (preferredSide === 'left') {
+    if (leftX >= minLeft) {
+      side = 'left'
+      rawX = leftX
+    } else if (rightX + width <= maxRight) {
+      side = 'right'
+      rawX = rightX
+    } else {
+      const spaceRight = maxRight - (petBounds.x + petBounds.width)
+      const spaceLeft = petBounds.x - minLeft
+      side = spaceLeft >= spaceRight ? 'left' : 'right'
+      rawX = side === 'left' ? leftX : rightX
+    }
+  } else if (rightX + width <= maxRight) {
+    side = 'right'
+    rawX = rightX
+  } else if (leftX >= minLeft) {
+    side = 'left'
+    rawX = leftX
+  } else {
+    // 两侧都紧贴边界：看哪一侧剩余空间大，再夹进工作区
+    const spaceRight = maxRight - (petBounds.x + petBounds.width)
+    const spaceLeft = petBounds.x - minLeft
+    side = spaceRight >= spaceLeft ? 'right' : 'left'
+    rawX = side === 'right' ? rightX : leftX
+  }
+
+  // 竖直：对齐她上半身（避开头顶气泡和底部裙摆），再夹在工作区上下边界内
+  const anchorY = Number.isFinite(opts.bodyCenterY)
+    ? opts.bodyCenterY
+    : petBounds.y + Math.round(petBounds.height * 0.36)
+  const rawY = Math.round(anchorY - height / 2)
+
+  const clamped = clampIntoWorkArea(
+    {
+      x: workArea.x + margin,
+      y: workArea.y + margin,
+      width: Math.max(1, workArea.width - margin * 2),
+      height: Math.max(1, workArea.height - margin * 2),
+    },
+    { x: rawX, y: rawY, width, height },
+  )
+
+  return { x: clamped.x, y: clamped.y, side }
+}
+

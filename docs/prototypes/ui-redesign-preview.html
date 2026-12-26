@@ -1,0 +1,1790 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>昔涟桌宠 · 设置页 & 右键菜单 去胶囊化重设计预览</title>
+    <style>
+      /* =====================================================================
+         设计体系：「忆晶书笺 · Architectural Pearl」
+         核心原则：去胶囊化（告别 999px 药丸堆砌），用发丝细线、2px 樱粉指示器、
+                  6~10px 克制柔方角、清晰字重阶梯与珍珠白纸感建立秩序与高级感。
+         ===================================================================== */
+      :root {
+        --xl-card: #fffdfe;
+        --xl-white: #ffffff;
+        --xl-paper: #fcf9fb;
+        --xl-sidebar: #f8f3f6;
+        --xl-soft: #fff4f8;
+        --xl-hover: #fbf6f9;
+
+        --xl-accent: #e07b9b;
+        --xl-accent-strong: #cf6789;
+        --xl-accent-soft: #f0a4bc;
+        --xl-accent-tint: rgba(224, 123, 155, 0.1);
+        --xl-accent-line: rgba(224, 123, 155, 0.36);
+
+        --xl-dsh: #4d6bfe;
+        --xl-agy: #7c5cfc;
+        --xl-codex: #10a37f;
+        --xl-gold: #c9942a;
+        --xl-gold-tint: rgba(201, 148, 42, 0.08);
+        --xl-red: #d45b6b;
+
+        --xl-text: #27232c;
+        --xl-text-2: #625b6d;
+        --xl-text-3: #938c9e;
+        --xl-text-4: #beb7c8;
+
+        --xl-line: rgba(39, 35, 44, 0.075);
+        --xl-line-2: rgba(39, 35, 44, 0.12);
+        --xl-line-strong: rgba(39, 35, 44, 0.18);
+
+        --xl-shadow: 0 14px 36px rgba(34, 28, 42, 0.11), 0 2px 6px rgba(34, 28, 42, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+        --xl-grad-card: linear-gradient(180deg, #ffffff 0%, #fffcfd 62%, #fcf7f9 100%);
+        --xl-grad-accent: linear-gradient(135deg, #ec93af 0%, #dc7495 100%);
+
+        --stage-bg: radial-gradient(circle at 18% 12%, #f7eff4 0%, #ece8f1 48%, #e4e7f0 100%);
+        --stage-text: #27232c;
+        --stage-sub: #6a6375;
+        --stage-bar: rgba(255, 255, 255, 0.78);
+        --stage-border: rgba(39, 35, 44, 0.09);
+      }
+
+      body[data-wallpaper="dark"] {
+        --stage-bg: radial-gradient(circle at 20% 15%, #232030 0%, #171620 55%, #111118 100%);
+        --stage-text: #f3eff7;
+        --stage-sub: #a9a2b6;
+        --stage-bar: rgba(26, 24, 34, 0.82);
+        --stage-border: rgba(255, 255, 255, 0.09);
+        --xl-shadow: 0 18px 46px rgba(0, 0, 0, 0.42), 0 2px 8px rgba(0, 0, 0, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+      }
+
+      * {
+        margin: 0;
+        padding: 0;
+        box-sizing: border-box;
+      }
+
+      body {
+        min-height: 100vh;
+        background: var(--stage-bg);
+        color: var(--stage-text);
+        font-family: "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+        -webkit-font-smoothing: antialiased;
+        transition: background 220ms ease;
+      }
+
+      /* ── 顶部展示台控制条（非桌宠本体，仅用于切换预览视角） ── */
+      .studio-bar {
+        position: sticky;
+        top: 0;
+        z-index: 50;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 12px 28px;
+        background: var(--stage-bar);
+        backdrop-filter: blur(14px);
+        border-bottom: 1px solid var(--stage-border);
+      }
+
+      .studio-brand {
+        display: flex;
+        align-items: baseline;
+        gap: 10px;
+      }
+      .studio-brand h1 {
+        font-size: 15px;
+        font-weight: 700;
+        letter-spacing: 0.3px;
+      }
+      .studio-brand span {
+        font-size: 12px;
+        color: var(--stage-sub);
+      }
+
+      .studio-controls {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 12px;
+      }
+
+      .seg-group {
+        display: inline-flex;
+        background: rgba(128, 120, 140, 0.1);
+        padding: 2px;
+        border-radius: 7px;
+        border: 1px solid var(--stage-border);
+      }
+      .seg-btn {
+        border: 0;
+        background: transparent;
+        color: var(--stage-sub);
+        font: inherit;
+        font-size: 12px;
+        padding: 5px 11px;
+        border-radius: 5px;
+        cursor: pointer;
+        transition: all 140ms ease;
+      }
+      .seg-btn:hover {
+        color: var(--stage-text);
+      }
+      .seg-btn.active {
+        background: #fff;
+        color: #27232c;
+        font-weight: 600;
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+      }
+
+      main {
+        max-width: 1380px;
+        margin: 0 auto;
+        padding: 28px 28px 64px;
+        display: flex;
+        flex-direction: column;
+        gap: 44px;
+      }
+
+      .section-hd {
+        display: flex;
+        align-items: flex-end;
+        justify-content: space-between;
+        gap: 16px;
+        padding-bottom: 12px;
+        border-bottom: 1px solid var(--stage-border);
+        margin-bottom: 22px;
+      }
+      .section-hd h2 {
+        font-size: 17px;
+        font-weight: 700;
+        letter-spacing: 0.2px;
+      }
+      .section-hd p {
+        font-size: 12.5px;
+        color: var(--stage-sub);
+        margin-top: 4px;
+      }
+
+      .grid-settings {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: flex-start;
+        gap: 28px;
+      }
+
+      .grid-menus {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: flex-start;
+        gap: 32px;
+      }
+
+      .showcase {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+
+      .showcase-meta {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
+      .showcase-title {
+        font-size: 13.5px;
+        font-weight: 700;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .showcase-tag {
+        font-size: 10.5px;
+        font-weight: 600;
+        padding: 2px 6px;
+        border-radius: 4px;
+        background: var(--xl-accent-tint);
+        color: var(--xl-accent-strong);
+        border: 1px solid var(--xl-accent-line);
+      }
+      .showcase-dim {
+        font-size: 11px;
+        color: var(--stage-sub);
+        font-variant-numeric: tabular-nums;
+      }
+      .showcase-desc {
+        font-size: 12px;
+        color: var(--stage-sub);
+        max-width: 496px;
+        line-height: 1.55;
+      }
+
+      [hidden] {
+        display: none !important;
+      }
+
+      /* =====================================================================
+         共用微控件（完全去胶囊化：6px 柔方角、细线、清晰对齐）
+         ===================================================================== */
+      .win-shell {
+        border-radius: 12px;
+        background: var(--xl-grad-card);
+        border: 1px solid var(--xl-line-2);
+        box-shadow: var(--xl-shadow);
+        color: var(--xl-text);
+        user-select: none;
+        overflow: hidden;
+        position: relative;
+      }
+
+      .avatar-sq {
+        width: 22px;
+        height: 22px;
+        border-radius: 6px;
+        object-fit: cover;
+        background: #fff;
+        border: 1px solid var(--xl-line-2);
+        flex: none;
+      }
+
+      .icon-btn {
+        width: 24px;
+        height: 24px;
+        border-radius: 6px;
+        border: 1px solid transparent;
+        background: transparent;
+        color: var(--xl-text-3);
+        font-size: 12px;
+        display: grid;
+        place-items: center;
+        cursor: pointer;
+        transition: all 120ms ease;
+      }
+      .icon-btn:hover {
+        background: var(--xl-hover);
+        border-color: var(--xl-line);
+        color: var(--xl-accent-strong);
+      }
+
+      /* 柔方开关（非大圆角胶囊，采用 6px 建筑感方圆轨道） */
+      .sw {
+        position: relative;
+        display: inline-flex;
+        align-items: center;
+        width: 34px;
+        height: 19px;
+        flex: none;
+        cursor: pointer;
+      }
+      .sw input {
+        position: absolute;
+        opacity: 0;
+        width: 0;
+        height: 0;
+      }
+      .sw i {
+        position: relative;
+        display: block;
+        width: 34px;
+        height: 19px;
+        border-radius: 6px;
+        background: rgba(39, 35, 44, 0.11);
+        border: 1px solid rgba(39, 35, 44, 0.08);
+        transition: background 150ms ease, border-color 150ms ease;
+      }
+      .sw i::after {
+        content: "";
+        position: absolute;
+        top: 2px;
+        left: 2px;
+        width: 13px;
+        height: 13px;
+        border-radius: 4px;
+        background: #fff;
+        box-shadow: 0 1px 3px rgba(39, 35, 44, 0.22);
+        transition: transform 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
+      }
+      .sw input:checked + i {
+        background: var(--xl-grad-accent);
+        border-color: var(--xl-accent);
+      }
+      .sw input:checked + i::after {
+        transform: translateX(15px);
+      }
+
+      /* 滑杆（细轨道 + 柔方滑块） */
+      .range-wrap {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+      }
+      .range-wrap input[type="range"] {
+        -webkit-appearance: none;
+        appearance: none;
+        width: 112px;
+        height: 3px;
+        border-radius: 2px;
+        background: rgba(39, 35, 44, 0.12);
+        outline: none;
+        cursor: pointer;
+      }
+      .range-wrap input[type="range"]::-webkit-slider-thumb {
+        -webkit-appearance: none;
+        width: 12px;
+        height: 12px;
+        border-radius: 4px;
+        background: var(--xl-accent);
+        border: 2px solid #fff;
+        box-shadow: 0 1px 4px rgba(207, 103, 137, 0.45);
+      }
+      .range-val {
+        width: 38px;
+        text-align: right;
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--xl-text);
+        font-variant-numeric: tabular-nums;
+      }
+
+      /* 方角分段选择器（自动 / 左 / 右） */
+      .choice-bar {
+        display: inline-flex;
+        background: var(--xl-sidebar);
+        border: 1px solid var(--xl-line);
+        border-radius: 6px;
+        padding: 2px;
+        gap: 2px;
+      }
+      .choice-bar button {
+        border: 0;
+        background: transparent;
+        color: var(--xl-text-2);
+        font: inherit;
+        font-size: 11px;
+        padding: 3px 8px;
+        border-radius: 4px;
+        cursor: pointer;
+        transition: all 120ms ease;
+      }
+      .choice-bar button:hover {
+        color: var(--xl-text);
+      }
+      .choice-bar button.active {
+        background: #fff;
+        color: var(--xl-accent-strong);
+        font-weight: 600;
+        box-shadow: 0 1px 2px rgba(39, 35, 44, 0.08);
+      }
+
+      /* 一体分组卡片（行间仅 1px 发丝线，比零碎卡片更高级） */
+      .group-box {
+        background: rgba(255, 255, 255, 0.86);
+        border: 1px solid var(--xl-line);
+        border-radius: 9px;
+        overflow: hidden;
+      }
+      .g-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 9px 11px;
+        min-height: 39px;
+        font-size: 12.5px;
+        transition: opacity 140ms ease;
+      }
+      .g-row + .g-row {
+        border-top: 1px solid var(--xl-line);
+      }
+      .g-row.muted {
+        opacity: 0.48;
+      }
+      .g-label {
+        display: flex;
+        flex-direction: column;
+        gap: 1px;
+        min-width: 0;
+      }
+      .g-label strong {
+        font-weight: 500;
+        color: var(--xl-text);
+      }
+      .g-label small {
+        font-size: 10.5px;
+        color: var(--xl-text-3);
+      }
+
+      .sec-cap {
+        font-size: 10.5px;
+        font-weight: 600;
+        letter-spacing: 0.8px;
+        color: var(--xl-text-3);
+        margin: 0 0 6px 2px;
+      }
+
+      .btn-flat {
+        height: 28px;
+        padding: 0 12px;
+        border-radius: 6px;
+        border: 1px solid var(--xl-line-2);
+        background: #fff;
+        color: var(--xl-text-2);
+        font: inherit;
+        font-size: 12px;
+        cursor: pointer;
+        transition: all 120ms ease;
+      }
+      .btn-flat:hover {
+        border-color: var(--xl-accent-line);
+        color: var(--xl-accent-strong);
+      }
+      .btn-accent {
+        height: 28px;
+        padding: 0 14px;
+        border-radius: 6px;
+        border: 0;
+        background: var(--xl-grad-accent);
+        color: #fff;
+        font: inherit;
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+        box-shadow: 0 3px 8px rgba(207, 103, 137, 0.3);
+      }
+      .btn-accent:hover {
+        filter: brightness(1.03);
+      }
+
+      /* 来源微勾选行（用于多 Agent 观测开关） */
+      .src-toggles {
+        display: inline-flex;
+        gap: 5px;
+      }
+      .src-toggle {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 3px 8px;
+        border-radius: 5px;
+        border: 1px solid var(--xl-line-2);
+        background: #fff;
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--xl-text-3);
+        cursor: pointer;
+        transition: all 120ms ease;
+      }
+      .src-toggle .sdot {
+        width: 5px;
+        height: 5px;
+        border-radius: 2px;
+        background: var(--xl-text-4);
+      }
+      .src-toggle.on {
+        color: var(--xl-text);
+        border-color: var(--xl-line-strong);
+        background: var(--xl-paper);
+      }
+      .src-toggle.on[data-src="dsh"] .sdot { background: var(--xl-dsh); }
+      .src-toggle.on[data-src="agy"] .sdot { background: var(--xl-agy); }
+      .src-toggle.on[data-src="codex"] .sdot { background: var(--xl-codex); }
+
+      /* =====================================================================
+         设置方案 1：书册双栏（左栏目录 + 右栏内容 · 496×376）
+         ===================================================================== */
+      .set-s1 {
+        width: 496px;
+        height: 376px;
+        display: grid;
+        grid-template-columns: 124px 1fr;
+      }
+      .s1-nav {
+        background: var(--xl-sidebar);
+        border-right: 1px solid var(--xl-line);
+        padding: 14px 10px 12px;
+        display: flex;
+        flex-direction: column;
+      }
+      .s1-brand {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        padding: 0 4px 14px;
+        border-bottom: 1px solid var(--xl-line);
+        margin-bottom: 10px;
+      }
+      .s1-brand b {
+        font-size: 13px;
+        letter-spacing: 0.3px;
+      }
+      .s1-links {
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+        flex: 1;
+      }
+      .s1-link {
+        position: relative;
+        border: 0;
+        background: transparent;
+        text-align: left;
+        padding: 8px 10px;
+        border-radius: 6px;
+        font: inherit;
+        font-size: 12.5px;
+        color: var(--xl-text-2);
+        cursor: pointer;
+        transition: all 120ms ease;
+      }
+      .s1-link:hover {
+        background: rgba(255, 255, 255, 0.55);
+        color: var(--xl-text);
+      }
+      .s1-link.active {
+        background: #fff;
+        color: var(--xl-accent-strong);
+        font-weight: 600;
+        box-shadow: 0 1px 3px rgba(39, 35, 44, 0.05);
+      }
+      .s1-link.active::before {
+        content: "";
+        position: absolute;
+        left: 0;
+        top: 6px;
+        bottom: 6px;
+        width: 2.5px;
+        border-radius: 2px;
+        background: var(--xl-accent);
+      }
+      .s1-ver {
+        font-size: 11px;
+        color: var(--xl-text-3);
+        padding: 8px 6px 0;
+        border-top: 1px solid var(--xl-line);
+        font-variant-numeric: tabular-nums;
+      }
+
+      .s1-main {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+        padding: 12px 14px 12px;
+      }
+      .s1-top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 10px;
+      }
+      .s1-top h3 {
+        font-size: 13.5px;
+        font-weight: 700;
+      }
+      .s1-body {
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .s1-foot {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding-top: 10px;
+        margin-top: auto;
+        border-top: 1px solid var(--xl-line);
+      }
+      .s1-note {
+        font-size: 11px;
+        color: var(--xl-text-3);
+      }
+      .s1-actions {
+        display: flex;
+        gap: 6px;
+      }
+
+      /* =====================================================================
+         设置方案 2：笺顶细线（顶部纯文字下划线 Tab · 392×412）
+         ===================================================================== */
+      .set-s2 {
+        width: 392px;
+        height: 412px;
+        display: flex;
+        flex-direction: column;
+        padding: 13px 14px 12px;
+      }
+      .s2-hd {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-bottom: 8px;
+      }
+      .s2-hd b {
+        font-size: 13.5px;
+      }
+      .s2-hd .icon-btn {
+        margin-left: auto;
+      }
+      .s2-tabs {
+        display: flex;
+        gap: 18px;
+        border-bottom: 1px solid var(--xl-line);
+        margin-bottom: 12px;
+      }
+      .s2-tab {
+        position: relative;
+        border: 0;
+        background: transparent;
+        padding: 6px 2px 8px;
+        font: inherit;
+        font-size: 12.5px;
+        color: var(--xl-text-3);
+        cursor: pointer;
+        transition: color 120ms ease;
+      }
+      .s2-tab:hover {
+        color: var(--xl-text);
+      }
+      .s2-tab.active {
+        color: var(--xl-accent-strong);
+        font-weight: 600;
+      }
+      .s2-tab.active::after {
+        content: "";
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: -1px;
+        height: 2px;
+        background: var(--xl-accent);
+      }
+      .s2-body {
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .s2-foot {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding-top: 10px;
+        border-top: 1px solid var(--xl-line);
+      }
+
+      /* =====================================================================
+         设置方案 3：垂直精排（单页一体分组 + 中间顺滑滚动 · 392×472）
+         ===================================================================== */
+      .set-s3 {
+        width: 392px;
+        height: 472px;
+        display: flex;
+        flex-direction: column;
+        padding: 13px 14px 12px;
+      }
+      .s3-scroll {
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto;
+        padding-right: 4px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        margin: 8px 0 10px;
+      }
+      .s3-scroll::-webkit-scrollbar {
+        width: 4px;
+      }
+      .s3-scroll::-webkit-scrollbar-thumb {
+        background: rgba(39, 35, 44, 0.14);
+        border-radius: 2px;
+      }
+
+      /* =====================================================================
+         右键菜单 v3 去胶囊化方案 A：「笺页索引」极简工作台（340px）
+         ===================================================================== */
+      .menu-a {
+        width: 340px;
+        padding: 12px 13px 11px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .ma-hd {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .ma-title {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex: 1;
+        min-width: 0;
+      }
+      .ma-title b {
+        font-size: 13.5px;
+        letter-spacing: 0.3px;
+      }
+      .ma-status {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font-size: 11.5px;
+        color: var(--xl-text-2);
+      }
+      .pulse-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        flex: none;
+        background: var(--xl-accent);
+      }
+      .pulse-dot.urgent { background: var(--xl-gold); }
+      .pulse-dot.idle { background: #5ba98b; }
+
+      /* 细线来源标签栏（替代药丸芯片） */
+      .ma-tabs {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        border-bottom: 1px solid var(--xl-line);
+        padding: 0 2px;
+      }
+      .ma-tab {
+        position: relative;
+        border: 0;
+        background: transparent;
+        padding: 4px 1px 7px;
+        font: inherit;
+        font-size: 11.5px;
+        color: var(--xl-text-3);
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        cursor: pointer;
+      }
+      .ma-tab:hover {
+        color: var(--xl-text);
+      }
+      .ma-tab.active {
+        color: var(--xl-text);
+        font-weight: 600;
+      }
+      .ma-tab.active::after {
+        content: "";
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: -1px;
+        height: 2px;
+        background: var(--xl-accent);
+      }
+      .ma-tab .tdot {
+        width: 5px;
+        height: 5px;
+        border-radius: 50%;
+      }
+      .ma-tab .tcnt {
+        font-size: 10px;
+        color: var(--xl-text-3);
+        font-variant-numeric: tabular-nums;
+      }
+
+      /* 待处理条（左竖线强调，无重边框） */
+      .urgent-strip {
+        position: relative;
+        padding: 8px 10px 8px 12px;
+        border-radius: 7px;
+        background: var(--xl-gold-tint);
+        border: 1px solid rgba(201, 148, 42, 0.2);
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .urgent-strip::before {
+        content: "";
+        position: absolute;
+        left: 0;
+        top: 6px;
+        bottom: 6px;
+        width: 2.5px;
+        border-radius: 2px;
+        background: var(--xl-gold);
+      }
+      .u-top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        font-size: 12px;
+      }
+      .u-top b {
+        font-weight: 600;
+        color: var(--xl-text);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .u-tag {
+        font-size: 10px;
+        font-weight: 600;
+        color: #9a6c16;
+        flex: none;
+      }
+      .u-cmd {
+        font-family: ui-monospace, Consolas, monospace;
+        font-size: 10.5px;
+        color: var(--xl-text-2);
+        background: rgba(255, 255, 255, 0.78);
+        padding: 4px 7px;
+        border-radius: 4px;
+        border: 1px solid var(--xl-line);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .u-btns {
+        display: flex;
+        justify-content: flex-end;
+        gap: 6px;
+      }
+      .u-btn {
+        height: 24px;
+        padding: 0 10px;
+        border-radius: 5px;
+        font: inherit;
+        font-size: 11px;
+        cursor: pointer;
+      }
+      .u-btn.deny {
+        background: #fff;
+        border: 1px solid var(--xl-line-2);
+        color: var(--xl-text-2);
+      }
+      .u-btn.allow {
+        background: var(--xl-grad-accent);
+        border: 0;
+        color: #fff;
+        font-weight: 600;
+      }
+
+      /* 极简任务行 */
+      .task-list {
+        display: flex;
+        flex-direction: column;
+        border: 1px solid var(--xl-line);
+        border-radius: 8px;
+        background: rgba(255, 255, 255, 0.85);
+        overflow: hidden;
+      }
+      .task-row {
+        position: relative;
+        padding: 8px 10px 8px 13px;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        cursor: pointer;
+        transition: background 120ms ease;
+      }
+      .task-row + .task-row {
+        border-top: 1px solid var(--xl-line);
+      }
+      .task-row:hover {
+        background: var(--xl-hover);
+      }
+      .task-row::before {
+        content: "";
+        position: absolute;
+        left: 0;
+        top: 8px;
+        bottom: 8px;
+        width: 2.5px;
+        border-radius: 2px;
+        background: var(--xl-dsh);
+      }
+      .task-row[data-src="agy"]::before { background: var(--xl-agy); }
+      .task-row[data-src="codex"]::before { background: var(--xl-codex); }
+
+      .t-line1 {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 12px;
+      }
+      .t-src {
+        font-size: 10px;
+        font-weight: 700;
+        letter-spacing: 0.3px;
+        color: var(--xl-dsh);
+        flex: none;
+      }
+      .task-row[data-src="agy"] .t-src { color: var(--xl-agy); }
+      .task-row[data-src="codex"] .t-src { color: var(--xl-codex); }
+      .t-name {
+        font-weight: 600;
+        color: var(--xl-text);
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .t-time {
+        font-size: 10.5px;
+        color: var(--xl-text-3);
+        font-variant-numeric: tabular-nums;
+        flex: none;
+      }
+      .t-line2 {
+        font-size: 11px;
+        color: var(--xl-text-2);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      /* 底部极细上下文条（零胶囊） */
+      .ma-foot {
+        padding-top: 8px;
+        border-top: 1px solid var(--xl-line);
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+        font-size: 11px;
+        color: var(--xl-text-2);
+      }
+      .ma-foot-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-variant-numeric: tabular-nums;
+      }
+      .ma-bar {
+        height: 2px;
+        width: 100%;
+        background: var(--xl-line);
+        border-radius: 1px;
+        overflow: hidden;
+      }
+      .ma-bar i {
+        display: block;
+        height: 100%;
+        width: 78%;
+        background: var(--xl-grad-accent);
+      }
+
+      /* =====================================================================
+         右键菜单 v3 去胶囊化方案 B：「精密通道」微格工作台（356px）
+         ===================================================================== */
+      .menu-b {
+        width: 356px;
+        padding: 12px 13px 11px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .mb-hd {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+      }
+      .mb-meta {
+        flex: 1;
+        min-width: 0;
+      }
+      .mb-meta b {
+        display: block;
+        font-size: 13.5px;
+        line-height: 1.2;
+      }
+      .mb-meta span {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font-size: 11px;
+        color: var(--xl-text-3);
+        margin-top: 2px;
+      }
+
+      /* 一体式 6px 柔方通道槽 */
+      .mb-channels {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        background: var(--xl-sidebar);
+        border: 1px solid var(--xl-line);
+        border-radius: 7px;
+        padding: 2px;
+        gap: 2px;
+      }
+      .mb-ch {
+        border: 0;
+        background: transparent;
+        border-radius: 5px;
+        padding: 5px 4px;
+        font: inherit;
+        font-size: 11px;
+        color: var(--xl-text-2);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 4px;
+        cursor: pointer;
+        transition: all 120ms ease;
+      }
+      .mb-ch:hover {
+        color: var(--xl-text);
+      }
+      .mb-ch.active {
+        background: #fff;
+        color: var(--xl-text);
+        font-weight: 600;
+        box-shadow: 0 1px 2px rgba(39, 35, 44, 0.08);
+      }
+      .mb-ch .cdot {
+        width: 5px;
+        height: 5px;
+        border-radius: 1.5px;
+      }
+
+      .empty-box {
+        padding: 18px 12px;
+        text-align: center;
+        font-size: 12px;
+        color: var(--xl-text-3);
+        border: 1px dashed var(--xl-line-2);
+        border-radius: 8px;
+      }
+    </style>
+  </head>
+  <body>
+    <header class="studio-bar">
+      <div class="studio-brand">
+        <h1>昔涟桌宠 · UI 去胶囊化重设计预览</h1>
+        <span>可交互体验 · 1:1 真实尺寸</span>
+      </div>
+      <div class="studio-controls">
+        <div class="seg-group" id="viewSwitch">
+          <button type="button" class="seg-btn active" data-view="all">全部对比</button>
+          <button type="button" class="seg-btn" data-view="settings">只看设置页 (3)</button>
+          <button type="button" class="seg-btn" data-view="menu">只看右键菜单 (2)</button>
+        </div>
+        <div class="seg-group" id="sceneSwitch">
+          <button type="button" class="seg-btn active" data-scene="busy">菜单场景：工作 + 审批</button>
+          <button type="button" class="seg-btn" data-scene="running">多端工作中</button>
+          <button type="button" class="seg-btn" data-scene="idle">全部空闲</button>
+        </div>
+        <div class="seg-group" id="wallSwitch">
+          <button type="button" class="seg-btn active" data-wall="light">浅色壁纸</button>
+          <button type="button" class="seg-btn" data-wall="dark">深色壁纸</button>
+        </div>
+      </div>
+    </header>
+
+    <main>
+      <!-- ==================== 第一部分：设置页（3 套方案） ==================== -->
+      <section id="secSettings">
+        <div class="section-hd">
+          <div>
+            <h2>一、设置页面 · 3 套无胶囊布局方案</h2>
+            <p>均已包含新增的「侧边智能体图标气泡」、多 Agent 观测开关、侧边停靠偏好、回到屏幕中央，并将「腮红」「开机自启」归入正确分组。</p>
+          </div>
+        </div>
+
+        <div class="grid-settings">
+          <!-- 设置方案 1：书册双栏 -->
+          <div class="showcase">
+            <div class="showcase-meta">
+              <div class="showcase-title">方案 1 · 书册双栏（左栏目录 + 右栏内容）<span class="showcase-tag">推荐</span></div>
+              <span class="showcase-dim">496 × 376 px</span>
+            </div>
+            <p class="showcase-desc">横向舒展、零滚动、扩展性最好。左侧细竖线指示当前分类，右侧用发丝细线一体卡片组织控件。</p>
+
+            <div class="win-shell set-s1" data-settings-demo="s1">
+              <aside class="s1-nav">
+                <div class="s1-brand">
+                  <img class="avatar-sq" src="../assets/icon.webp" alt="" />
+                  <b>昔涟设置</b>
+                </div>
+                <div class="s1-links">
+                  <button type="button" class="s1-link active" data-tab="look">外观</button>
+                  <button type="button" class="s1-link" data-tab="bubble">气泡与互动</button>
+                  <button type="button" class="s1-link" data-tab="system">联动与系统</button>
+                </div>
+                <div class="s1-ver">版本 v0.4.0</div>
+              </aside>
+
+              <div class="s1-main">
+                <div class="s1-top">
+                  <h3 data-pane-title>外观</h3>
+                  <button type="button" class="icon-btn" title="关闭">✕</button>
+                </div>
+
+                <div class="s1-body">
+                  <!-- 外观 -->
+                  <div class="group-box" data-pane="look">
+                    <div class="g-row">
+                      <div class="g-label"><strong>大小</strong></div>
+                      <div class="range-wrap">
+                        <input type="range" min="0.6" max="1.6" step="0.05" value="1" data-bind="scale" />
+                        <span class="range-val" data-val="scale">1.00×</span>
+                      </div>
+                    </div>
+                    <div class="g-row">
+                      <div class="g-label"><strong>不透明度</strong></div>
+                      <div class="range-wrap">
+                        <input type="range" min="0.3" max="1" step="0.05" value="1" data-bind="opacity" />
+                        <span class="range-val" data-val="opacity">100%</span>
+                      </div>
+                    </div>
+                    <div class="g-row">
+                      <div class="g-label"><strong>自动朝向</strong><small>跟随鼠标左右转身</small></div>
+                      <label class="sw"><input type="checkbox" checked data-bind="autoFace" /><i></i></label>
+                    </div>
+                    <div class="g-row muted" data-mirror-row>
+                      <div class="g-label"><strong>左右翻转</strong><small>关闭自动朝向后可手动指定</small></div>
+                      <label class="sw"><input type="checkbox" data-bind="mirror" /><i></i></label>
+                    </div>
+                    <div class="g-row">
+                      <div class="g-label"><strong>腮红</strong></div>
+                      <label class="sw"><input type="checkbox" checked data-bind="blush" /><i></i></label>
+                    </div>
+                  </div>
+
+                  <!-- 气泡与互动 -->
+                  <div class="group-box" data-pane="bubble" hidden>
+                    <div class="g-row">
+                      <div class="g-label"><strong>侧边显示工作中的智能体</strong><small>在身侧浮现运行中应用图标</small></div>
+                      <label class="sw"><input type="checkbox" checked data-bind="agentBubble" /><i></i></label>
+                    </div>
+                    <div class="g-row" data-side-row>
+                      <div class="g-label"><strong>侧边气泡位置</strong></div>
+                      <div class="choice-bar" data-choice="bubbleSide">
+                        <button type="button" class="active" data-v="auto">自动</button>
+                        <button type="button" data-v="left">左侧</button>
+                        <button type="button" data-v="right">右侧</button>
+                      </div>
+                    </div>
+                    <div class="g-row">
+                      <div class="g-label"><strong>头顶台词气泡</strong><small>工作时轮换显示羽毛笔台词</small></div>
+                      <label class="sw"><input type="checkbox" checked data-bind="bubble" /><i></i></label>
+                    </div>
+                    <div class="g-row">
+                      <div class="g-label"><strong>点击互动</strong><small>摸头、点脸戴墨镜、弹秋千</small></div>
+                      <label class="sw"><input type="checkbox" checked data-bind="clickInteraction" /><i></i></label>
+                    </div>
+                  </div>
+
+                  <!-- 联动与系统 -->
+                  <div class="group-box" data-pane="system" hidden>
+                    <div class="g-row">
+                      <div class="g-label"><strong>观测智能体</strong><small>勾选需要联动桌宠的来源</small></div>
+                      <div class="src-toggles">
+                        <button type="button" class="src-toggle on" data-src="dsh"><i class="sdot"></i>DSH</button>
+                        <button type="button" class="src-toggle on" data-src="agy"><i class="sdot"></i>AGY</button>
+                        <button type="button" class="src-toggle on" data-src="codex"><i class="sdot"></i>Codex</button>
+                      </div>
+                    </div>
+                    <div class="g-row">
+                      <div class="g-label"><strong>审批由桌宠同意</strong><small>改动需重启 DSH 生效</small></div>
+                      <label class="sw"><input type="checkbox" checked data-bind="approvalViaPet" /><i></i></label>
+                    </div>
+                    <div class="g-row">
+                      <div class="g-label"><strong>开机自动启动</strong><small>登录 Windows 后自动出现</small></div>
+                      <label class="sw"><input type="checkbox" data-bind="autostart" /><i></i></label>
+                    </div>
+                    <div class="g-row">
+                      <div class="g-label"><strong>窗口位置</strong><small>拖出屏幕或换屏后一键找回</small></div>
+                      <button type="button" class="btn-flat" data-action="center">回到中央</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="s1-foot">
+                  <span class="s1-note" data-note>改动即时生效并记住</span>
+                  <div class="s1-actions">
+                    <button type="button" class="btn-flat" data-action="reset">恢复默认</button>
+                    <button type="button" class="btn-accent" data-action="done">完成</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 设置方案 2：笺顶细线 -->
+          <div class="showcase">
+            <div class="showcase-meta">
+              <div class="showcase-title">方案 2 · 笺顶细线（顶部纯文字下划线 Tab）</div>
+              <span class="showcase-dim">392 × 412 px</span>
+            </div>
+            <p class="showcase-desc">保持原窄窗体量，顶部用极简 2px 樱粉细线切页，完全无边框无胶囊，书页质感最轻盈。</p>
+
+            <div class="win-shell set-s2" data-settings-demo="s2">
+              <div class="s2-hd">
+                <img class="avatar-sq" src="../assets/icon.webp" alt="" />
+                <b>昔涟 · 设置</b>
+                <button type="button" class="icon-btn" title="关闭">✕</button>
+              </div>
+              <nav class="s2-tabs">
+                <button type="button" class="s2-tab active" data-tab="look">外观</button>
+                <button type="button" class="s2-tab" data-tab="bubble">气泡与互动</button>
+                <button type="button" class="s2-tab" data-tab="system">联动与系统</button>
+              </nav>
+
+              <div class="s2-body">
+                <div class="group-box" data-pane="look">
+                  <div class="g-row">
+                    <div class="g-label"><strong>大小</strong></div>
+                    <div class="range-wrap">
+                      <input type="range" min="0.6" max="1.6" step="0.05" value="1" data-bind="scale" />
+                      <span class="range-val" data-val="scale">1.00×</span>
+                    </div>
+                  </div>
+                  <div class="g-row">
+                    <div class="g-label"><strong>不透明度</strong></div>
+                    <div class="range-wrap">
+                      <input type="range" min="0.3" max="1" step="0.05" value="1" data-bind="opacity" />
+                      <span class="range-val" data-val="opacity">100%</span>
+                    </div>
+                  </div>
+                  <div class="g-row">
+                    <div class="g-label"><strong>自动朝向</strong><small>跟随鼠标左右转身</small></div>
+                    <label class="sw"><input type="checkbox" checked data-bind="autoFace" /><i></i></label>
+                  </div>
+                  <div class="g-row muted" data-mirror-row>
+                    <div class="g-label"><strong>左右翻转</strong></div>
+                    <label class="sw"><input type="checkbox" data-bind="mirror" /><i></i></label>
+                  </div>
+                  <div class="g-row">
+                    <div class="g-label"><strong>腮红</strong></div>
+                    <label class="sw"><input type="checkbox" checked data-bind="blush" /><i></i></label>
+                  </div>
+                </div>
+
+                <div class="group-box" data-pane="bubble" hidden>
+                  <div class="g-row">
+                    <div class="g-label"><strong>侧边显示工作中的智能体</strong><small>浮现运行中应用原版图标</small></div>
+                    <label class="sw"><input type="checkbox" checked data-bind="agentBubble" /><i></i></label>
+                  </div>
+                  <div class="g-row" data-side-row>
+                    <div class="g-label"><strong>侧边气泡位置</strong></div>
+                    <div class="choice-bar" data-choice="bubbleSide">
+                      <button type="button" class="active" data-v="auto">自动</button>
+                      <button type="button" data-v="left">左侧</button>
+                      <button type="button" data-v="right">右侧</button>
+                    </div>
+                  </div>
+                  <div class="g-row">
+                    <div class="g-label"><strong>头顶台词气泡</strong></div>
+                    <label class="sw"><input type="checkbox" checked data-bind="bubble" /><i></i></label>
+                  </div>
+                  <div class="g-row">
+                    <div class="g-label"><strong>点击互动</strong><small>摸头 / 墨镜 / 弹秋千</small></div>
+                    <label class="sw"><input type="checkbox" checked data-bind="clickInteraction" /><i></i></label>
+                  </div>
+                </div>
+
+                <div class="group-box" data-pane="system" hidden>
+                  <div class="g-row">
+                    <div class="g-label"><strong>观测智能体</strong></div>
+                    <div class="src-toggles">
+                      <button type="button" class="src-toggle on" data-src="dsh"><i class="sdot"></i>DSH</button>
+                      <button type="button" class="src-toggle on" data-src="agy"><i class="sdot"></i>AGY</button>
+                      <button type="button" class="src-toggle on" data-src="codex"><i class="sdot"></i>Codex</button>
+                    </div>
+                  </div>
+                  <div class="g-row">
+                    <div class="g-label"><strong>审批由桌宠同意</strong><small>改动需重启 DSH</small></div>
+                    <label class="sw"><input type="checkbox" checked data-bind="approvalViaPet" /><i></i></label>
+                  </div>
+                  <div class="g-row">
+                    <div class="g-label"><strong>开机自动启动</strong></div>
+                    <label class="sw"><input type="checkbox" data-bind="autostart" /><i></i></label>
+                  </div>
+                  <div class="g-row">
+                    <div class="g-label"><strong>窗口位置</strong></div>
+                    <button type="button" class="btn-flat" data-action="center">回到中央</button>
+                  </div>
+                  <div class="g-row">
+                    <div class="g-label"><strong>版本</strong></div>
+                    <span style="font-size: 12px; color: var(--xl-text-2); font-variant-numeric: tabular-nums;">v0.4.0</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="s2-foot">
+                <span class="s1-note" data-note>拖动或点击即时保存</span>
+                <div class="s1-actions">
+                  <button type="button" class="btn-flat" data-action="reset">恢复默认</button>
+                  <button type="button" class="btn-accent" data-action="done">完成</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 设置方案 3：垂直精排 -->
+          <div class="showcase">
+            <div class="showcase-meta">
+              <div class="showcase-title">方案 3 · 垂直精排（单页一体分组 + 中间可滚）</div>
+              <span class="showcase-dim">392 × 472 px</span>
+            </div>
+            <p class="showcase-desc">不切 Tab、一滑到底。头尾固定，中间将原本零碎的单行合并为 3 块细线一体分组卡。</p>
+
+            <div class="win-shell set-s3" data-settings-demo="s3">
+              <div class="s2-hd">
+                <img class="avatar-sq" src="../assets/icon.webp" alt="" />
+                <b>昔涟 · 设置</b>
+                <span style="font-size: 11px; color: var(--xl-text-3); margin-left: 4px;">v0.4.0</span>
+                <button type="button" class="icon-btn" title="关闭">✕</button>
+              </div>
+
+              <div class="s3-scroll">
+                <div>
+                  <div class="sec-cap">外观</div>
+                  <div class="group-box">
+                    <div class="g-row">
+                      <div class="g-label"><strong>大小</strong></div>
+                      <div class="range-wrap">
+                        <input type="range" min="0.6" max="1.6" step="0.05" value="1" data-bind="scale" />
+                        <span class="range-val" data-val="scale">1.00×</span>
+                      </div>
+                    </div>
+                    <div class="g-row">
+                      <div class="g-label"><strong>不透明度</strong></div>
+                      <div class="range-wrap">
+                        <input type="range" min="0.3" max="1" step="0.05" value="1" data-bind="opacity" />
+                        <span class="range-val" data-val="opacity">100%</span>
+                      </div>
+                    </div>
+                    <div class="g-row">
+                      <div class="g-label"><strong>自动朝向</strong></div>
+                      <label class="sw"><input type="checkbox" checked data-bind="autoFace" /><i></i></label>
+                    </div>
+                    <div class="g-row muted" data-mirror-row>
+                      <div class="g-label"><strong>左右翻转</strong></div>
+                      <label class="sw"><input type="checkbox" data-bind="mirror" /><i></i></label>
+                    </div>
+                    <div class="g-row">
+                      <div class="g-label"><strong>腮红</strong></div>
+                      <label class="sw"><input type="checkbox" checked data-bind="blush" /><i></i></label>
+                    </div>
+                  </div>
+                </div>
+
+                <div>
+                  <div class="sec-cap">气泡与互动</div>
+                  <div class="group-box">
+                    <div class="g-row">
+                      <div class="g-label"><strong>侧边显示工作中的智能体</strong></div>
+                      <label class="sw"><input type="checkbox" checked data-bind="agentBubble" /><i></i></label>
+                    </div>
+                    <div class="g-row" data-side-row>
+                      <div class="g-label"><strong>侧边气泡位置</strong></div>
+                      <div class="choice-bar" data-choice="bubbleSide">
+                        <button type="button" class="active" data-v="auto">自动</button>
+                        <button type="button" data-v="left">左侧</button>
+                        <button type="button" data-v="right">右侧</button>
+                      </div>
+                    </div>
+                    <div class="g-row">
+                      <div class="g-label"><strong>头顶台词气泡</strong></div>
+                      <label class="sw"><input type="checkbox" checked data-bind="bubble" /><i></i></label>
+                    </div>
+                    <div class="g-row">
+                      <div class="g-label"><strong>点击互动</strong></div>
+                      <label class="sw"><input type="checkbox" checked data-bind="clickInteraction" /><i></i></label>
+                    </div>
+                  </div>
+                </div>
+
+                <div>
+                  <div class="sec-cap">联动与系统</div>
+                  <div class="group-box">
+                    <div class="g-row">
+                      <div class="g-label"><strong>观测智能体</strong></div>
+                      <div class="src-toggles">
+                        <button type="button" class="src-toggle on" data-src="dsh"><i class="sdot"></i>DSH</button>
+                        <button type="button" class="src-toggle on" data-src="agy"><i class="sdot"></i>AGY</button>
+                        <button type="button" class="src-toggle on" data-src="codex"><i class="sdot"></i>Codex</button>
+                      </div>
+                    </div>
+                    <div class="g-row">
+                      <div class="g-label"><strong>审批由桌宠同意</strong><small>需重启 DSH</small></div>
+                      <label class="sw"><input type="checkbox" checked data-bind="approvalViaPet" /><i></i></label>
+                    </div>
+                    <div class="g-row">
+                      <div class="g-label"><strong>开机自动启动</strong></div>
+                      <label class="sw"><input type="checkbox" data-bind="autostart" /><i></i></label>
+                    </div>
+                    <div class="g-row">
+                      <div class="g-label"><strong>窗口位置</strong></div>
+                      <button type="button" class="btn-flat" data-action="center">回到中央</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="s2-foot">
+                <span class="s1-note" data-note>改动即时保存</span>
+                <div class="s1-actions">
+                  <button type="button" class="btn-flat" data-action="reset">恢复默认</button>
+                  <button type="button" class="btn-accent" data-action="done">完成</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 第二部分：右键菜单 v3（2 套去胶囊方案） ==================== -->
+      <section id="secMenu">
+        <div class="section-hd">
+          <div>
+            <h2>二、右键菜单 v3 · 2 套去胶囊化重设计</h2>
+            <p>彻底移除顶部的椭圆胶囊状态条与一排药丸来源芯片，改用细线标签 / 精密通道槽与左竖线色彩编码。可点击顶部控制条切换场景，或直接点来源筛选。</p>
+          </div>
+        </div>
+
+        <div class="grid-menus">
+          <!-- 菜单方案 A：笺页索引 -->
+          <div class="showcase">
+            <div class="showcase-meta">
+              <div class="showcase-title">菜单方案 A · 笺页索引（极简细线工作台）<span class="showcase-tag">推荐</span></div>
+              <span class="showcase-dim">340 px 弹性高度</span>
+            </div>
+            <p class="showcase-desc">最轻盈通透：无边框态势文字 + 底部 2px 樱粉下划线来源栏 + 左侧品牌色竖条任务清单 + 极细 2px 缓存进度条。</p>
+
+            <div class="win-shell menu-a" id="menuA">
+              <div class="ma-hd">
+                <img class="avatar-sq" src="../assets/icon.webp" alt="" />
+                <div class="ma-title">
+                  <b>昔涟</b>
+                  <span class="ma-status" data-global-status><i class="pulse-dot urgent"></i><span>1 项待处理 · 2 项进行中</span></span>
+                </div>
+                <button type="button" class="icon-btn" title="设置">⚙</button>
+              </div>
+
+              <div class="ma-tabs" data-source-tabs>
+                <button type="button" class="ma-tab active" data-filter="all">全部</button>
+                <button type="button" class="ma-tab" data-filter="dsh"><i class="tdot" style="background: var(--xl-dsh);"></i>DSH<span class="tcnt" data-cnt="dsh"></span></button>
+                <button type="button" class="ma-tab" data-filter="agy"><i class="tdot" style="background: var(--xl-agy);"></i>AGY<span class="tcnt" data-cnt="agy"></span></button>
+                <button type="button" class="ma-tab" data-filter="codex"><i class="tdot" style="background: var(--xl-codex);"></i>Codex<span class="tcnt" data-cnt="codex"></span></button>
+              </div>
+
+              <div data-menu-body style="display: flex; flex-direction: column; gap: 8px;"></div>
+
+              <div class="ma-foot" data-menu-foot>
+                <div class="ma-foot-row">
+                  <span>DeepSeek · 空闲价 50%</span>
+                  <span>缓存命中 78% · 14.2 万</span>
+                </div>
+                <div class="ma-bar"><i></i></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 菜单方案 B：精密通道 -->
+          <div class="showcase">
+            <div class="showcase-meta">
+              <div class="showcase-title">菜单方案 B · 精密通道（柔方分段槽工作台）</div>
+              <span class="showcase-dim">356 px 弹性高度</span>
+            </div>
+            <p class="showcase-desc">秩序感与工具感更强：双行头部排版 + 一体式 6px 柔方通道槽（等宽四格）+ 清晰任务清单与底部汇总。</p>
+
+            <div class="win-shell menu-b" id="menuB">
+              <div class="mb-hd">
+                <img class="avatar-sq" style="width: 28px; height: 28px;" src="../assets/icon.webp" alt="" />
+                <div class="mb-meta">
+                  <b>昔涟 · 状态台</b>
+                  <span data-global-status><i class="pulse-dot urgent"></i><span>1 项待处理 · 2 项进行中</span></span>
+                </div>
+                <button type="button" class="icon-btn" title="设置">⚙</button>
+              </div>
+
+              <div class="mb-channels" data-source-tabs>
+                <button type="button" class="mb-ch active" data-filter="all">全部</button>
+                <button type="button" class="mb-ch" data-filter="dsh"><i class="cdot" style="background: var(--xl-dsh);"></i>DSH</button>
+                <button type="button" class="mb-ch" data-filter="agy"><i class="cdot" style="background: var(--xl-agy);"></i>AGY</button>
+                <button type="button" class="mb-ch" data-filter="codex"><i class="cdot" style="background: var(--xl-codex);"></i>Codex</button>
+              </div>
+
+              <div data-menu-body style="display: flex; flex-direction: column; gap: 8px;"></div>
+
+              <div class="ma-foot" data-menu-foot>
+                <div class="ma-foot-row">
+                  <span>DeepSeek · 空闲价时段</span>
+                  <span>缓存 78% · 本次 14.2 万</span>
+                </div>
+                <div class="ma-bar"><i></i></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <script>
+      // ── 1. 顶部控制条（视图 / 场景 / 壁纸切换） ──────────────────────
+      const secSettings = document.getElementById('secSettings')
+      const secMenu = document.getElementById('secMenu')
+
+      function wireSeg(groupId, onPick) {
+        const g = document.getElementById(groupId)
+        g.addEventListener('click', (e) => {
+          const btn = e.target.closest('.seg-btn')
+          if (!btn) return
+          for (const b of g.querySelectorAll('.seg-btn')) b.classList.toggle('active', b === btn)
+          onPick(btn)
+        })
+      }
+
+      wireSeg('viewSwitch', (btn) => {
+        const v = btn.dataset.view
+        secSettings.hidden = v === 'menu'
+        secMenu.hidden = v === 'settings'
+      })
+
+      wireSeg('wallSwitch', (btn) => {
+        document.body.dataset.wallpaper = btn.dataset.wall
+      })
+
+      // ── 2. 设置页 3 套方案交互（Tab 切换、滑杆、开关、互斥置灰） ──────
+      const TAB_TITLES = { look: '外观', bubble: '气泡与互动', system: '联动与系统' }
+
+      for (const demo of document.querySelectorAll('[data-settings-demo]')) {
+        const noteEl = demo.querySelector('[data-note]')
+        const titleEl = demo.querySelector('[data-pane-title]')
+        let noteTimer = null
+        const flash = (msg) => {
+          if (!noteEl) return
+          noteEl.textContent = msg
+          clearTimeout(noteTimer)
+          noteTimer = setTimeout(() => {
+            noteEl.textContent = '改动即时生效并记住'
+          }, 1600)
+        }
+
+        // Tab 切换（方案 1 与 方案 2）
+        for (const tabBtn of demo.querySelectorAll('[data-tab]')) {
+          tabBtn.addEventListener('click', () => {
+            const key = tabBtn.dataset.tab
+            for (const b of demo.querySelectorAll('[data-tab]')) b.classList.toggle('active', b === tabBtn)
+            for (const p of demo.querySelectorAll('[data-pane]')) p.hidden = p.dataset.pane !== key
+            if (titleEl) titleEl.textContent = TAB_TITLES[key] || ''
+          })
+        }
+
+        // 滑杆
+        for (const range of demo.querySelectorAll('input[type="range"]')) {
+          range.addEventListener('input', () => {
+            const k = range.dataset.bind
+            const out = demo.querySelector(`[data-val="${k}"]`)
+            if (out) out.textContent = k === 'scale' ? `${Number(range.value).toFixed(2)}×` : `${Math.round(Number(range.value) * 100)}%`
+            flash(k === 'scale' ? `大小已调至 ${Number(range.value).toFixed(2)}×` : `不透明度 ${Math.round(Number(range.value) * 100)}%`)
+          })
+        }
+
+        // 开关
+        const syncMuted = () => {
+          const autoFace = demo.querySelector('input[data-bind="autoFace"]')
+          const mirrorRow = demo.querySelector('[data-mirror-row]')
+          if (autoFace && mirrorRow) mirrorRow.classList.toggle('muted', autoFace.checked)
+          const agentBubble = demo.querySelector('input[data-bind="agentBubble"]')
+          const sideRow = demo.querySelector('[data-side-row]')
+          if (agentBubble && sideRow) sideRow.classList.toggle('muted', !agentBubble.checked)
+        }
+        syncMuted()
+
+        for (const cb of demo.querySelectorAll('input[type="checkbox"]')) {
+          cb.addEventListener('change', () => {
+            syncMuted()
+            flash(`已更新：${cb.dataset.bind} = ${cb.checked ? '开' : '关'}`)
+          })
+        }
+
+        // 三段位置偏好
+        for (const bar of demo.querySelectorAll('.choice-bar')) {
+          bar.addEventListener('click', (e) => {
+            const btn = e.target.closest('button')
+            if (!btn) return
+            for (const b of bar.querySelectorAll('button')) b.classList.toggle('active', b === btn)
+            flash(`侧边气泡位置：${btn.textContent}`)
+          })
+        }
+
+        // 来源观测微开关
+        for (const st of demo.querySelectorAll('.src-toggle')) {
+          st.addEventListener('click', () => {
+            st.classList.toggle('on')
+            flash(`${st.textContent} 观测已${st.classList.contains('on') ? '开启' : '关闭'}`)
+          })
+        }
+
+        // 按钮
+        for (const act of demo.querySelectorAll('[data-action]')) {
+          act.addEventListener('click', () => {
+            const a = act.dataset.action
+            if (a === 'center') flash('已将昔涟移回当前屏幕中央')
+            else if (a === 'reset') flash('已恢复全部默认设置')
+            else if (a === 'done') flash('设置已保存')
+          })
+        }
+      }
+
+      // ── 3. 右键菜单 v3（方案 A & 方案 B 动态渲染） ────────────────────
+      const SCENES = {
+        busy: {
+          statusTone: 'urgent',
+          statusText: '1 项待处理 · 2 项进行中',
+          urgent: [
+            {
+              id: 'u1',
+              source: 'dsh',
+              srcLabel: 'DSH',
+              title: '请求执行终端命令',
+              tag: '待审批',
+              cmd: 'node tools/package-release.mjs --with-model',
+              inline: true,
+            },
+          ],
+          sessions: [
+            { source: 'agy', srcLabel: 'AGY', title: '设置页与右键菜单重设计', activity: '正在编写交互原型预览', elapsed: '1m 24s' },
+            { source: 'codex', srcLabel: 'Codex', title: 'Codex · xilian-pet', activity: '运行单元测试并校验增量观测', elapsed: '38s' },
+          ],
+        },
+        running: {
+          statusTone: 'running',
+          statusText: '3 项进行中',
+          urgent: [],
+          sessions: [
+            { source: 'dsh', srcLabel: 'DSH', title: '主题开书转场性能优化', activity: '分析帧耗时采样日志', elapsed: '2m 10s' },
+            { source: 'agy', srcLabel: 'AGY', title: '侧边智能体图标气泡', activity: '提取本机应用原版图标', elapsed: '45s' },
+            { source: 'codex', srcLabel: 'Codex', title: 'Codex · xilian-pet', activity: '修改了 adapters/codex-watcher.js', elapsed: '12s' },
+          ],
+        },
+        idle: {
+          statusTone: 'idle',
+          statusText: '全部空闲 · 3 个在线',
+          urgent: [],
+          sessions: [],
+        },
+      }
+
+      let currentScene = 'busy'
+      const menuFilters = { menuA: 'all', menuB: 'all' }
+      const decidedIds = new Set()
+
+      function renderMenu(menuId) {
+        const root = document.getElementById(menuId)
+        const scene = SCENES[currentScene]
+        const filter = menuFilters[menuId]
+
+        const urgent = scene.urgent.filter((u) => !decidedIds.has(u.id) && (filter === 'all' || u.source === filter))
+        const sessions = scene.sessions.filter((s) => filter === 'all' || s.source === filter)
+
+        // 更新状态行
+        const statusEl = root.querySelector('[data-global-status]')
+        const activeUrgentCount = scene.urgent.filter((u) => !decidedIds.has(u.id)).length
+        const tone = activeUrgentCount > 0 ? 'urgent' : scene.sessions.length > 0 ? 'running' : 'idle'
+        const text =
+          activeUrgentCount > 0
+            ? `${activeUrgentCount} 项待处理 · ${scene.sessions.length} 项进行中`
+            : scene.sessions.length > 0
+              ? `${scene.sessions.length} 项进行中`
+              : '全部空闲 · 3 个在线'
+        statusEl.innerHTML = `<i class="pulse-dot ${tone}"></i><span>${text}</span>`
+
+        // 更新计数角标（方案 A）
+        for (const src of ['dsh', 'agy', 'codex']) {
+          const el = root.querySelector(`[data-cnt="${src}"]`)
+          if (!el) continue
+          const c =
+            scene.urgent.filter((u) => !decidedIds.has(u.id) && u.source === src).length +
+            scene.sessions.filter((s) => s.source === src).length
+          el.textContent = c > 0 ? String(c) : ''
+        }
+
+        // 更新主体
+        const body = root.querySelector('[data-menu-body]')
+        body.innerHTML = ''
+
+        for (const u of urgent) {
+          const card = document.createElement('div')
+          card.className = 'urgent-strip'
+          card.innerHTML = `
+            <div class="u-top"><b>${u.title}</b><span class="u-tag">${u.srcLabel} · ${u.tag}</span></div>
+            <div class="u-cmd">${u.cmd}</div>
+            <div class="u-btns">
+              <button type="button" class="u-btn deny" data-decide="${u.id}">拒绝</button>
+              <button type="button" class="u-btn allow" data-decide="${u.id}">允许执行</button>
+            </div>
+          `
+          card.addEventListener('click', (e) => {
+            const b = e.target.closest('[data-decide]')
+            if (!b) return
+            decidedIds.add(b.dataset.decide)
+            renderMenu('menuA')
+            renderMenu('menuB')
+          })
+          body.append(card)
+        }
+
+        if (sessions.length > 0) {
+          const list = document.createElement('div')
+          list.className = 'task-list'
+          for (const s of sessions) {
+            const row = document.createElement('div')
+            row.className = 'task-row'
+            row.dataset.src = s.source
+            row.innerHTML = `
+              <div class="t-line1">
+                <span class="t-src">${s.srcLabel}</span>
+                <span class="t-name">${s.title}</span>
+                <span class="t-time">${s.elapsed}</span>
+              </div>
+              <div class="t-line2">${s.activity}</div>
+            `
+            list.append(row)
+          }
+          body.append(list)
+        } else if (urgent.length === 0) {
+          const empty = document.createElement('div')
+          empty.className = 'empty-box'
+          empty.textContent = filter === 'all' ? '此刻一切安静，所有智能体均为空闲' : '该来源当前没有运行中的任务'
+          body.append(empty)
+        }
+
+        // DeepSeek 上下文条：仅在全部或 DSH 筛选下显示
+        const foot = root.querySelector('[data-menu-foot]')
+        if (foot) foot.hidden = filter !== 'all' && filter !== 'dsh'
+      }
+
+      for (const menuId of ['menuA', 'menuB']) {
+        const root = document.getElementById(menuId)
+        const tabs = root.querySelector('[data-source-tabs]')
+        tabs.addEventListener('click', (e) => {
+          const btn = e.target.closest('[data-filter]')
+          if (!btn) return
+          menuFilters[menuId] = btn.dataset.filter
+          for (const b of tabs.querySelectorAll('[data-filter]')) b.classList.toggle('active', b === btn)
+          renderMenu(menuId)
+        })
+      }
+
+      wireSeg('sceneSwitch', (btn) => {
+        currentScene = btn.dataset.scene
+        decidedIds.clear()
+        renderMenu('menuA')
+        renderMenu('menuB')
+      })
+
+      renderMenu('menuA')
+      renderMenu('menuB')
+    </script>
+  </body>
+</html>
