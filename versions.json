@@ -1,8 +1,8 @@
 {
   "schema": 1,
-  "latest": "0.3.1",
-  "releasedAt": "2026-11-23",
-  "notes": "0.3.1：申请授权时张成 O 形嘴、提问时普通张嘴，离开这两个状态自动闭嘴；自测 285 项。",
+  "latest": "0.4.0",
+  "releasedAt": "2026-12-26",
+  "notes": "0.4.0：新增 DSH 伴生主题（亮色忆晶珍珠 / 暗色 δ-me13，支持主包一键同装与 2 MB 独立包）、审批风险四色分级、开机自启、勿扰模式与多 Agent 状态聚合；自测 342 项。",
   "releaseUrl": "https://github.com/dddddhxwys/xilian-pet/releases",
   "assets": [
     {
@@ -14,12 +14,36 @@
       "url": "https://github.com/dddddhxwys/xilian-pet/releases/download/v0.3.1/xilian-pet-v0.3.1-full-model-20261123-2101.zip"
     },
     {
+      "version": "0.4.0",
+      "flavor": "full-model",
+      "file": "xilian-pet-v0.4.0-full-model-20261226-2013.zip",
+      "size": 165889964,
+      "sha256": "3b4ffe784edb96a8935b382fc33e94544a2b331e25220d8cadcaae1db488d8f1",
+      "url": "https://github.com/dddddhxwys/xilian-pet/releases/download/v0.4.0/xilian-pet-v0.4.0-full-model-20261226-2013.zip"
+    },
+    {
       "version": "0.3.1",
       "flavor": "slim-model",
       "file": "xilian-pet-v0.3.1-slim-model-20261123-2101.zip",
       "size": 2331935,
       "sha256": "2eb6dbaa44defab64cd844e766a735dd66ea7230985bec8c380aed94f7936fbc",
       "url": "https://github.com/dddddhxwys/xilian-pet/releases/download/v0.3.1/xilian-pet-v0.3.1-slim-model-20261123-2101.zip"
+    },
+    {
+      "version": "0.4.0",
+      "flavor": "slim-model",
+      "file": "xilian-pet-v0.4.0-slim-model-20261226-2013.zip",
+      "size": 4386689,
+      "sha256": "9a1ec77b1c644d41e6d96c8afa9743480993c57f6d0ed0177a5bbbe84dc8ceb6",
+      "url": "https://github.com/dddddhxwys/xilian-pet/releases/download/v0.4.0/xilian-pet-v0.4.0-slim-model-20261226-2013.zip"
+    },
+    {
+      "version": "0.4.0",
+      "flavor": "theme",
+      "file": "xilian-theme-v0.4.0-20261226-2013.zip",
+      "size": 1618233,
+      "sha256": "8c023fbe15a97f0c21079639ddaa37441d79fb2506e630acd037ae32ec2fe5f3",
+      "url": "https://github.com/dddddhxwys/xilian-pet/releases/download/v0.4.0/xilian-theme-v0.4.0-20261226-2013.zip"
     }
   ]
 }

@@ -12,12 +12,32 @@
 
 import { app, BrowserWindow, Menu, Tray, globalShortcut, ipcMain, nativeImage, protocol, screen } from 'electron'
 import { createHash } from 'node:crypto'
-import { execFileSync, execSync } from 'node:child_process'
+import { execFileSync, execSync, spawnSync } from 'node:child_process'
 import http from 'node:http'
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, appendFileSync, statSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+  appendFileSync,
+  statSync,
+  unlinkSync,
+} from 'node:fs'
 import { contentBand, dragTarget, draggingExpired, grabOffset, hitTest } from './hit-test.js'
+import {
+  AUTOSTART_KEY,
+  AUTOSTART_VALUE_NAME,
+  nodeCandidates,
+  parseRegQueryValue,
+  planAutostart,
+} from './autostart.js'
 import { createSseLink } from './sse-link.js'
 import { DEFAULT_DSH_URL, parseListeningPorts, probePetHealth, resolveDshUrl } from './dsh-discovery.js'
+import { createPetHub, startHubHttpServer, DEFAULT_HUB_PORT } from './pet-hub.js'
+import { createCodexWatcher } from './adapters/codex-watcher.js'
+import { createAgyWatcher } from './adapters/agy-watcher.js'
+import { focusAgentWindow } from './window-focus.js'
 import {
   OPACITY_MAX,
   OPACITY_MIN,
@@ -53,6 +73,7 @@ const APP_VERSION = (() => {
  * 换成 .ico 是官方推荐做法；非 Windows 仍用 PNG。
  */
 const TRAY_ICON_FILE = process.platform === 'win32' ? 'tray.ico' : 'tray.png'
+const TRAY_DND_ICON_FILE = process.platform === 'win32' ? 'tray-dnd.ico' : 'tray-dnd.png'
 
 /**
  * 当前 DSH 地址。
@@ -80,6 +101,8 @@ const SETTINGS_HEIGHT = 516
 let settingsWin = null
 /** 托盘：整个进程一个 */
 let tray = null
+/** 勿扰模式（运行期开关，不覆盖 settings.json）：强制点击穿透 + 暂停点击互动与气泡 */
+let dndMode = false
 /**
  * 当前设置（启动时从 .state/settings.json 读；字段与校验见 settings.js）。
  * ⚠️ 这个名字**不能再被局部变量遮住**（踩过：whenReady 里的 `const settings = findModelSettings()`
@@ -142,12 +165,14 @@ function sendMirror(win, reason) {
  */
 function sendBehavior(win, reason) {
   if (!win || win.isDestroyed()) return
-  const { clickInteraction, bubble, blush } = settings.behavior
+  const clickInteraction = dndMode ? false : settings.behavior.clickInteraction
+  const bubble = dndMode ? false : settings.behavior.bubble
+  const { blush } = settings.behavior
   if (!win.webContents.isDestroyed()) {
     win.webContents.send('pet:behavior', { clickInteraction, bubble, blush })
   }
   log(
-    `行为开关：点击互动 ${clickInteraction ? '开' : '关'}，气泡 ${bubble ? '开' : '关'}，腮红 ${blush ? '开' : '关'}（${reason}）`,
+    `行为开关：点击互动 ${clickInteraction ? '开' : '关'}，气泡 ${bubble ? '开' : '关'}，腮红 ${blush ? '开' : '关'}${dndMode ? '（勿扰中）' : ''}（${reason}）`,
   )
 }
 
@@ -448,8 +473,14 @@ function send(win, channel, payload) {
 function pushLink(win, link) {
   lastLink = link
   send(win, 'pet:link', link)
-  // 插件在线的小点现在显示在**操作面板**里（用户 2026-10-05 要求），同步推给它。
-  // 面板没开 / 还没加载完就跳过 —— 首次打开时会由 `menu:data.link` 带上最新值 ✓
+  petHub?.setSourceStatus('dsh', {
+    online: link?.connected === true,
+    reconnecting: link?.connected !== true && Boolean(link?.error),
+    detail: link?.connected
+      ? `DSH · 已连接${link?.url ? ` (${link.url})` : ''}`
+      : `DSH · ${link?.error ? `重连中：${link.error}` : '未连接'}`,
+    link,
+  })
   pushMenuLink(link)
 }
 
@@ -470,6 +501,13 @@ function pushMenuLink(link) {
  *    → 桌宠收不到任何帧（状态/通知全冻住），而人眼只看到"审批框没弹"。
  */
 let frameEffects = null
+
+/** 多 Agent 聚合中枢与外部观测器（在 whenReady 里初始化） */
+let petHub = null
+let codexWatcher = null
+let agyWatcher = null
+let hubServer = null
+let hubSweepTimer = null
 
 /**
  * 调试：PET_FORCE_STATE=<state> 期间，**所有**出站状态帧都改写成它。
@@ -502,7 +540,26 @@ function startSse(win) {
       else scheduleRediscover(win)
     },
     onFrame: (frame) => {
-      if (frame.type === 'snapshot') lastSnapshot = frame
+      if (frame.type === 'snapshot') {
+        lastSnapshot = frame
+        try {
+          petHub?.syncDshSnapshot({
+            sessions: Array.isArray(frame.sessions) ? frame.sessions : [],
+            tokens: frame.tokens ?? null,
+            link: lastLink,
+          })
+        } catch {}
+      } else if (frame.type === 'state' && typeof frame.sessionId === 'string') {
+        try {
+          petHub?.ingestEvent({
+            source: 'dsh',
+            sessionId: frame.sessionId,
+            state: frame.state,
+            activity: frame.activity,
+            sourceDetail: `DSH · 已连接 (${DSH_URL})`,
+          })
+        } catch {}
+      }
       // ⚠️ 副作用**单独 try**：它出错绝不能把下面那句 send 带走。
       //    踩过：处理函数作用域不对 → ReferenceError → 外层 catch 吞掉整块
       //    → 每一条帧都被丢弃，桌宠整个冻住（状态/通知/审批全都没了）。
@@ -852,6 +909,11 @@ function startHitTestLoop(win) {
   let lastDebugAt = 0
   const timer = setInterval(() => {
     if (win.isDestroyed()) return
+    if (dndMode) {
+      if (draggingNow) cancelDrag(win, 'dnd')
+      applyIgnore(win, true)
+      return
+    }
     if (draggingExpired({ draggingNow, lastAt: draggingLastAt, now: Date.now(), staleMs: DRAG_STALE_MS })) {
       const silent = Math.round((Date.now() - draggingLastAt) / 1000)
       log(`⚠️ 拖拽态卡住 ${silent}s 没有续期（松手丢了 / 渲染端卡了）→ 强制复位，否则窗口会一直吞掉点击`)
@@ -952,10 +1014,11 @@ function maybeSnapshot(win) {
 }
 
 // ── 窗口 ────────────────────────────────────────────────────────────
-/** 右键菜单小窗的固定尺寸（窗口 resizable:false，菜单内容按 100% 铺满）。
- *  比第一版大：现在它是**操作面板** —— 会话列表 + 多行输入 + 按钮 + 用量。 */
-const MENU_WIDTH = 300
-const MENU_HEIGHT = 320
+/** 右键菜单小窗 v2 尺寸（去掉派活与打断后改为弹性高度，宽度 340px 适配多 Agent 状态看板） */
+const MENU_WIDTH = 340
+const MENU_MIN_HEIGHT = 156
+const MENU_MAX_HEIGHT = 460
+const MENU_HEIGHT = 240
 /** 审批小窗尺寸：要放下工具名 + 多行命令 + 理由（两行）+ 两个按钮 + 提示行 */
 const APPROVAL_WIDTH = 340
 const APPROVAL_HEIGHT = 218
@@ -973,20 +1036,16 @@ const CARD_SHADOW_PAD = 32
 /** 审批小窗（第三个窗口）：审批来了自动弹，点完就关 */
 let approvalWin = null
 let lastApprovalFrame = null
-/**
- * 会话列表最多列几个。
- * ⚠️ 2026-10-12 用户要求 5 → **3**：面板窗口是固定 300×320，展开 5 行会把底部状态行
- * 挤出窗口（估算 +119px）；3 行约 +90px 才装得下。要改大先算高度，别只看"多列几个更方便"。
- */
-const MENU_SESSION_LIMIT = 3
+/** 当前未决审批表（供新版菜单直接展示「需要你处理」卡片并就地审批） */
+const activeApprovals = new Map()
+/** 会话列表上限（空闲会话默认折叠，活跃优先显示） */
+const MENU_SESSION_LIMIT = 8
 /** 菜单小窗：复用一个实例（hide 而不是 close，避免每次重载闪一下） */
 let menuWin = null
+/** 当前菜单卡片的目标高度（由渲染端按实际内容上报，受 MIN/MAX 约束） */
+let currentMenuHeight = MENU_HEIGHT
 /** 最近一次要显示的数据 —— menu:ready 补发用（首次打开时页面还没加载完） */
-let lastMenuData = { tokens: null, sessions: [] }
-/** 派活目标：用户在菜单里选的那个会话。null = 跟着插件算的主会话 */
-let selectedSessionId = null
-/** 输入框里有没有没发出去的内容 —— 有的话失焦不收起窗口，免得字丢了 */
-let menuDirty = false
+let lastMenuData = { tokens: null, sessions: [], urgent: [] }
 
 function createWindow() {
   const saved = loadWindowState()
@@ -1246,6 +1305,57 @@ app.whenReady().then(async () => {
   }
 
   const win = createWindow()
+
+  // ── Pet Hub：多 Agent 状态聚合中枢（DSH + Codex + Antigravity + HTTP Ingest）──
+  petHub = createPetHub({
+    onFrame: (frame) => {
+      // DSH 的细粒度帧已在 startSse 里直接送给渲染端；这里只推送非 DSH 来源（Codex / AGY / Hook）
+      // 或跨源聚合状态变更，确保不干扰 DSH 原有体验，同时让外部 Agent 驱动 Live2D 动作与气泡。
+      if (frame.source === 'dsh') return
+      const out = { ...frame }
+      if (FORCED_STATE !== null && out.type === 'state') out.state = FORCED_STATE
+      send(win, 'pet:frame', out)
+    },
+    onMenuChange: (menuData) => {
+      lastMenuData = menuData
+      if (menuWin !== null && !menuWin.isDestroyed() && menuWin.isVisible() && !menuWin.webContents.isLoading()) {
+        menuWin.webContents.send('menu:data', lastMenuData)
+      }
+    },
+  })
+
+  // 启动 Codex 与 Antigravity 本地增量观测器（只读，目录不存在时静默降级为 offline）
+  codexWatcher = createCodexWatcher({
+    log,
+    onStatus: (patch) => petHub?.setSourceStatus('codex', patch),
+    onEvent: (ev) => petHub?.ingestEvent(ev),
+  })
+  codexWatcher.start()
+
+  agyWatcher = createAgyWatcher({
+    log,
+    onStatus: (patch) => petHub?.setSourceStatus('agy', patch),
+    onEvent: (ev) => petHub?.ingestEvent(ev),
+  })
+  agyWatcher.start()
+
+  // 启动本机 HTTP Ingest 入口（127.0.0.1:19388，供外部 Hook/脚本推送）
+  const hubPort = Number(process.env.PET_HUB_PORT ?? DEFAULT_HUB_PORT)
+  startHubHttpServer(petHub, { port: hubPort, log }).then(
+    (srv) => {
+      hubServer = srv
+    },
+    (err) => log(`Pet Hub HTTP 启动跳过（${err?.code ?? err?.message ?? err}）`),
+  )
+
+  // 定期清理超时卡在 running/done 的外部 Agent 会话
+  hubSweepTimer = setInterval(() => {
+    try {
+      petHub?.sweepStale()
+    } catch {}
+  }, 15_000)
+  hubSweepTimer.unref?.()
+
   startSse(win)
 
   // 点击穿透的命中测试：主进程轮询光标 + 渲染端送来的 alpha 掩码
@@ -1278,6 +1388,99 @@ app.whenReady().then(async () => {
   function settingsPayload() {
     return { appVersion: APP_VERSION, settings }
   }
+
+  // ── 开机自动启动（2026-11-24 用户："试一试能不能做开机自动启动"）────────
+  // 方案与理由见 autostart.js 文件头：HKCU Run → wscript.exe → VBS → node launch.mjs（隐藏窗口）。
+  // 这里只负责**执行 + 回读自证**：写 VBS、调 reg.exe、再 reg query 确认值真的写进去了。
+  const WSCRIPT_PATH = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'wscript.exe')
+
+  /** 找 node.exe：环境变量 → 包内自带 → DSH 运行时（通配） */
+  function resolveAutostartNode() {
+    const rootDir = join(here, '..', '..')
+    const dshHome = process.env.DSH_HOME ?? join(app.getPath('home'), '.dsh')
+    for (const candidate of nodeCandidates({ rootDir, dshHome, envNode: process.env.PET_NODE })) {
+      try {
+        if (candidate.includes('*')) {
+          // DSH 运行时目录名带版本号 → 展开第一段通配
+          const star = candidate.indexOf('*')
+          const dir = candidate.slice(0, star)
+          const rest = candidate.slice(star + 1).replace(/^[\\/]/, '')
+          for (const name of readdirSync(dir)) {
+            const full = join(dir, name, rest)
+            if (existsSync(full)) return full
+          }
+          continue
+        }
+        if (existsSync(candidate)) return candidate
+      } catch {
+        // 某个候选读不了不算错，继续找下一个
+      }
+    }
+    return null
+  }
+
+  /**
+   * 应用「开机自动启动」设置（开/关都走这里）。
+   *
+   * 为什么关的时候也要跑：注册表里可能残留旧值（换过目录、旧版本），
+   * 开关一关就必须真的清掉，否则"关不掉"是最难解释的 bug。
+   *
+   * @param {boolean} enabled
+   * @param {string} reason 日志里记录是谁触发的（启动自检 / 设置已改 / 恢复默认）
+   * @returns {boolean} 是否达到期望状态
+   */
+  function applyAutostart(enabled, reason) {
+    const plan = planAutostart({
+      enabled: Boolean(enabled),
+      nodePath: enabled ? resolveAutostartNode() : undefined,
+      launchScript: join(here, 'scripts', 'launch.mjs'),
+      workDir: join(here, '..', '..'),
+      stateDir: STATE_DIR,
+      wscriptPath: WSCRIPT_PATH,
+    })
+    if (enabled && plan.error) {
+      log(`开机自启未启用：${plan.error}（${reason}）`)
+      return false
+    }
+    try {
+      if (!plan.enabled) {
+        // 没开过就**静默跳过**：否则每次启动都白跑一次 reg delete、日志还多一行噪音。
+        // VBS 文件存在 = 我们确实启用过（开的时候一定写它），这时才需要清理注册表。
+        if (!existsSync(plan.vbsPath)) return true
+        try {
+          unlinkSync(plan.vbsPath)
+        } catch {
+          // 文件本来就不存在 = 正常
+        }
+        const removed = spawnSync('reg', plan.delArgs, { encoding: 'utf8', windowsHide: true })
+        // 值本来不存在时 reg 返回非 0 —— 属于正常，不报错
+        log(`开机自启已取消（${reason}）；reg delete exit=${removed.status}`)
+        return true
+      }
+      // ⚠️ VBS 必须 UTF-16LE + BOM：安装路径含中文时，ANSI 写法会被 WSH 解成乱码 → 启动失败
+      writeFileSync(plan.vbsPath, '\uFEFF' + plan.vbsContent, 'utf16le')
+      const added = spawnSync('reg', plan.regArgs, { encoding: 'utf8', windowsHide: true })
+      if (added.status !== 0) {
+        log(`开机自启写入失败（${reason}）：${(added.stderr ?? '').trim() || 'reg 返回 ' + added.status}`)
+        return false
+      }
+      // 回读自证：不信任"reg 说成功了"
+      const query = spawnSync('reg', ['query', AUTOSTART_KEY, '/v', AUTOSTART_VALUE_NAME], {
+        encoding: 'utf8',
+        windowsHide: true,
+      })
+      const actual = parseRegQueryValue(query.stdout ?? '', AUTOSTART_VALUE_NAME)
+      const ok = actual === plan.runValue
+      log(`开机自启${ok ? '已启用' : '写入后回读不一致'}（${reason}）：${actual ?? '(读不到)'}`)
+      return ok
+    } catch (error) {
+      log(`开机自启操作异常（${reason}）：${error?.message ?? error}`)
+      return false
+    }
+  }
+
+  // 启动时自检一次：设置里开着就补写（node 路径换了会自动修好），关着就清理残留值
+  applyAutostart(settings.behavior.autostart, '启动自检')
 
   /**
    * 给桌宠窗口设一个新矩形。
@@ -1367,15 +1570,37 @@ app.whenReady().then(async () => {
   // ── 托盘（阶段 2）─────────────────────────────────────────────────
   // 菜单项本身是纯数据（tray-model.js，可单测），这里只做 Electron 适配。
   function trayTemplate() {
-    return buildTrayMenuTemplate({ visible: !win.isDestroyed() && win.isVisible() }).map((item) =>
-      item.type === 'separator'
-        ? { type: 'separator' }
-        : { label: item.label, accelerator: item.accelerator, click: () => runTrayAction(item.id) },
-    )
+    return buildTrayMenuTemplate({ dnd: dndMode }).map((item) => {
+      if (item.type === 'separator') return { type: 'separator' }
+      return {
+        type: item.type,
+        label: item.label,
+        checked: item.checked,
+        accelerator: item.accelerator,
+        click: () => runTrayAction(item.id),
+      }
+    })
   }
+  let trayIconNormal = null
+  let trayIconDnd = null
   function refreshTrayMenu() {
     if (!tray) return
     tray.setContextMenu(Menu.buildFromTemplate(trayTemplate()))
+    tray.setToolTip(dndMode ? `${TRAY_TOOLTIP}（勿扰中）` : TRAY_TOOLTIP)
+    const nextIcon = dndMode ? trayIconDnd : trayIconNormal
+    if (nextIcon && !nextIcon.isEmpty()) tray.setImage(nextIcon)
+  }
+  /** 切换勿扰模式：开启时强制点击穿透并暂停互动与气泡，关闭时恢复原设置 */
+  function toggleDndMode() {
+    dndMode = !dndMode
+    if (dndMode) {
+      if (draggingNow) cancelDrag(win, 'dnd')
+      closeMenuWindow()
+      if (!win.isDestroyed()) applyIgnore(win, true)
+    }
+    sendBehavior(win, dndMode ? '勿扰模式：开' : '勿扰模式：关')
+    refreshTrayMenu()
+    log(`托盘：勿扰模式 → ${dndMode ? '开（点击穿透 + 暂停互动/气泡）' : '关（恢复互动）'}`)
   }
   /** 显示 / 隐藏她。⚠️ 显示用 showInactive：不要抢走用户正在打的字 */
   function togglePetVisibility() {
@@ -1388,32 +1613,20 @@ app.whenReady().then(async () => {
       win.showInactive()
       log('托盘：显示她')
     }
-    refreshTrayMenu()
-  }
-  /** 把她挪回光标所在屏幕的工作区中央（拔屏/拖到屏幕外后的救命入口） */
-  function recenterPet() {
-    if (win.isDestroyed()) return
-    const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
-    const [w, h] = win.getSize()
-    const { x, y } = centerInWorkArea(display.workArea, w, h)
-    win.setPosition(x, y)
-    if (!win.isVisible()) win.showInactive()
-    refreshTrayMenu()
-    log(`托盘：已把她挪到 ${display.workArea.x},${display.workArea.y} 这一屏的中央`)
   }
   function runTrayAction(id) {
     const action = trayActionFor(id)
-    if (action === 'toggle') return togglePetVisibility()
+    if (action === 'dnd') return toggleDndMode()
     if (action === 'settings') return openSettingsWindow()
-    if (action === 'recenter') return recenterPet()
     if (action === 'quit') return app.quit()
     return undefined
   }
   function createTray() {
     try {
-      // 图标是**自绘**的羽毛+星（packages/pet-shell/tray.ico / tray.png），不碰来源不明的社区图
-      const iconPath = join(here, TRAY_ICON_FILE)
-      const icon = nativeImage.createFromPath(iconPath)
+      // 图标由已入库的桌面启动图标（探头立绘）裁切生成多尺寸 ICO/PNG，并配勿扰态小月亮图标
+      trayIconNormal = nativeImage.createFromPath(join(here, TRAY_ICON_FILE))
+      trayIconDnd = nativeImage.createFromPath(join(here, TRAY_DND_ICON_FILE))
+      const icon = dndMode && !trayIconDnd.isEmpty() ? trayIconDnd : trayIconNormal
       tray = new Tray(icon)
       tray.setToolTip(TRAY_TOOLTIP)
       refreshTrayMenu()
@@ -1539,6 +1752,10 @@ app.whenReady().then(async () => {
     ) {
       sendBehavior(win, '设置已改')
     }
+    // 开机自启：改了就立刻落地（写注册表 + VBS），失败会记日志但不影响其它设置
+    if (settings.behavior.autostart !== before.behavior.autostart) {
+      applyAutostart(settings.behavior.autostart, '设置已改')
+    }
     return settingsPayload()
   })
   ipcMain.handle('settings:reset', () => {
@@ -1549,6 +1766,7 @@ app.whenReady().then(async () => {
     autoMirrorPending = null
     sendMirror(win, '恢复默认')
     sendBehavior(win, '恢复默认')
+    applyAutostart(false, '恢复默认')
     log('设置已恢复默认')
     return settingsPayload()
   })
@@ -1742,63 +1960,72 @@ app.whenReady().then(async () => {
       menuWin.webContents.send('menu:data', lastMenuData)
     }
   })
-  // 输入框有未发送内容 → 失焦不收起
-  ipcMain.on('menu:dirty', (_event, value) => {
-    menuDirty = Boolean(value)
+  // 新版菜单：就地处理 DSH 审批
+  ipcMain.handle('menu:decide-approval', async (_event, payload) => {
+    const id = typeof payload?.id === 'string' ? payload.id : ''
+    const decision = payload?.decision === 'allow' ? 'allow' : payload?.decision === 'deny' ? 'deny' : null
+    if (id === '' || decision === null) return { status: 400 }
+    const result = await postControl('approval', { id, decision })
+    log(`菜单就地审批 ${decision}（${id}）→ ${result.status}`)
+    if (result.status === 200) {
+      activeApprovals.delete(id)
+      petHub?.resolveUrgent('dsh', id)
+      if (lastApprovalFrame?.id === id) closeApprovalWindow()
+    }
+    return { status: result.status, body: result.body }
   })
-  // 切换**派活目标**（只决定"派给谁"，不动 DSH 界面 —— 宿主没有切会话的 API，
-  // sessionController 里 focus/switch/activateSession 全是 0 命中，/focus 因此是 501）
-  ipcMain.on('menu:select-session', (_event, sessionId) => {
-    selectedSessionId = String(sessionId)
-    log(`派活目标 → ${selectedSessionId}`)
+  // 新版菜单：将对应 Agent 主窗口提到最前（用于 Antigravity / Codex 等外部审批与提问）
+  ipcMain.handle('menu:focus-agent', async (_event, source) => {
+    const res = await focusAgentWindow(source, { log })
+    log(`菜单切回窗口（${source}）→ ${res.ok ? '成功' : res.reason}`)
+    return res
   })
-  // 派活 / 打断：动作在主进程执行（这里才有 postControl），结果同时回报给小窗和桌宠
-  ipcMain.handle('menu:prompt', async (_event, payload) => {
-    const target = selectedSessionId ?? lastMenuData?.primarySessionId ?? undefined
-    const result = await postControl('prompt', { text: payload?.text, sessionId: target })
-    reportMenuResult({ action: 'prompt', status: result.status, message: result.body?.message ?? result.error })
-    return result
-  })
-  ipcMain.handle('menu:interrupt', async () => {
-    const target = selectedSessionId ?? lastMenuData?.primarySessionId ?? undefined
-    const result = await postControl('interrupt', { sessionId: target })
-    reportMenuResult({ action: 'interrupt', status: result.status, message: result.body?.message ?? result.error })
-    return result
+  // 新版菜单：按实际渲染高度弹性调整窗口高度
+  ipcMain.on('menu:resize', (_event, cardHeight) => {
+    if (menuWin === null || menuWin.isDestroyed()) return
+    const clamped = Math.max(MENU_MIN_HEIGHT, Math.min(MENU_MAX_HEIGHT, Math.round(Number(cardHeight) || MENU_HEIGHT)))
+    const prev = currentMenuHeight
+    currentMenuHeight = clamped
+    const winW = MENU_WIDTH + CARD_SHADOW_PAD * 2
+    const winH = clamped + CARD_SHADOW_PAD * 2
+    const b = menuWin.getBounds()
+    if (b.width === winW && b.height === winH) return
+    const area = screen.getDisplayNearestPoint({ x: b.x + Math.round(b.width / 2), y: b.y + Math.round(b.height / 2) }).workArea
+    const maxY = area.y + area.height - clamped - 4 - CARD_SHADOW_PAD
+    const minY = area.y + 4 - CARD_SHADOW_PAD
+    const nextY = Math.min(Math.max(minY, b.y), maxY)
+    menuWin.setBounds({ x: b.x, y: nextY, width: winW, height: winH })
+    if (prev !== clamped) log(`菜单窗弹性高度：${prev} → ${clamped}（请求 ${Math.round(Number(cardHeight) || 0)}）`)
   })
 
-  /** 执行结果两处都要知道：小窗显示提示，桌宠冒个气泡 */
-  function reportMenuResult(result) {
-    if (menuWin !== null && !menuWin.isDestroyed()) menuWin.webContents.send('menu:result', result)
-    if (win.isDestroyed()) return
-    const what = result.action === 'prompt' ? '派活' : '打断'
-    const text =
-      result.status === 200
-        ? result.action === 'prompt'
-          ? '收到，正在派活…'
-          : '已打断'
-        : `${what}失败（${result.status}）${result.message === undefined ? '' : `：${result.message}`}`
-    win.webContents.send('pet:bubble', text)
-  }
-
-  /**
-   * 审批帧 → **专用小窗**（第三个窗口）。
-   *
-   * ⚠️ 为什么不画在桌宠窗口里：她头顶只有约 87px 留白，审批卡（工具名 + 命令 + 两个按钮）
-   * 至少 100px 起 —— 必然遮住她本体（用户实测反馈"审批弹窗遮到角色了"）。
-   *
-   * ⚠️ 为什么不塞进操作面板：那要"先右键 → 再点允许"，手要动两次，
-   * 正好把"通过桌宠审批就是为了方便"这个初衷抵消掉（用户指出）。
-   * 审批是**突发**的，必须自己弹出来。
-   *
-   * 用 `showInactive()`：不抢你正在打字的窗口的焦点 —— 审批卡只需要"看得见、点得到"。
-   */
   function handleApprovalFrame(frame) {
+    const isDsh = !frame?.source || frame.source === 'dsh'
     if (frame?.type === 'approval') {
-      log(`收到待审批：${frame.toolName ?? '?'}（弹出审批小窗）`)
+      if (isDsh && typeof frame.id === 'string' && frame.id !== '') {
+        activeApprovals.set(frame.id, frame)
+        petHub?.setUrgent('dsh', {
+          id: frame.id,
+          kind: 'approval',
+          tag: frame.risk === 'high' ? '高危审批' : '待审批',
+          title: frame.title || (frame.toolName ? `请求执行 ${frame.toolName}` : '待审批操作'),
+          detail: frame.command || frame.detail || frame.reason || '',
+          canDecideInline: true,
+        })
+      }
+      log(`收到待审批（${frame.source ?? 'dsh'}）：${frame.toolName ?? '?'}（弹出审批小窗）`)
       openApprovalWindow(frame)
       return
     }
     if (frame?.type === 'approval-resolved') {
+      if (isDsh) {
+        if (typeof frame.id === 'string' && frame.id !== '') {
+          activeApprovals.delete(frame.id)
+          petHub?.resolveUrgent('dsh', frame.id)
+        } else {
+          activeApprovals.clear()
+          petHub?.resolveUrgent('dsh')
+        }
+      }
       closeApprovalWindow()
     }
   }
@@ -1817,78 +2044,65 @@ app.whenReady().then(async () => {
     // 渲染端的状态帧只带"当前会话"的用量，没有完整列表（见 reducer 的 primaryTokens）。
     const state = await getJson(`${ROUTE_PREFIX}/state`)
     const body = state.body
-    const sessions = (Array.isArray(body?.sessions) ? body.sessions : [])
+    const dshSessions = (Array.isArray(body?.sessions) ? body.sessions : [])
       .slice()
       .sort((a, b) => (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0))
       .slice(0, MENU_SESSION_LIMIT)
 
-    // 之前选的目标没了（会话结束/DSH 重启）就退回主会话 ——
-    // 否则会一直把活派给一个不存在的会话
-    if (selectedSessionId !== null && !sessions.some((s) => s.sessionId === selectedSessionId)) {
-      selectedSessionId = null
+    if (state.status === 200 && body) {
+      petHub?.syncDshSnapshot({
+        sessions: dshSessions,
+        tokens: body?.tokens ?? payload?.tokens ?? null,
+        link: lastLink,
+      })
     }
-    const primary = body?.primarySessionId ?? null
-    if (selectedSessionId === null) selectedSessionId = primary
+
+    const hubData = petHub ? petHub.getMenuData() : { sessions: dshSessions, urgent: [], collabs: [], tokens: body?.tokens ?? null, link: lastLink }
+    const sessions = hubData.sessions
+    const urgent = hubData.urgent
 
     const pet = win.getBounds()
     const center = { x: pet.x + Math.round(pet.width / 2), y: pet.y + Math.round(pet.height / 2) }
     const area = screen.getDisplayNearestPoint(center).workArea
 
-    // 优先放右侧；右边放不下放左侧；两侧都放不下才退回"压在桌宠上面"（这种情况窗口几乎占满屏）
+    // 优先放右侧；右边放不下放左侧；两侧都放不下才退回"压在桌宠上面"
     let x = pet.x + pet.width + 6
     if (x + MENU_WIDTH > area.x + area.width) x = pet.x - MENU_WIDTH - 6
     if (x < area.x) x = pet.x + Math.round((pet.width - MENU_WIDTH) / 2)
 
-    // 竖直：与**她的身体**居中，而不是窗口的几何中心。
-    // 她头顶有约 87px 留白（实测构图），窗口中心比她身体中心高约 40px ——
-    // 按窗口居中的话菜单会明显偏上；用户实测要求"与昔涟的身体对齐"。
-    // 身体范围从 alpha 掩码算（contentBand），掩码还没到就退回窗口中心。
+    // 竖直：与她的身体居中
     const band = contentBand(alphaMask?.data, alphaMask?.width, alphaMask?.height, pet.height, HIT_ALPHA_THRESHOLD)
     const bodyCenterY = pet.y + (band === null ? pet.height / 2 : band.centerY)
+    const targetH = currentMenuHeight
     const y = Math.min(
-      Math.max(area.y + 4, Math.round(bodyCenterY - MENU_HEIGHT / 2)),
-      area.y + area.height - MENU_HEIGHT - 4,
+      Math.max(area.y + 4, Math.round(bodyCenterY - targetH / 2)),
+      area.y + area.height - targetH - 4,
     )
 
     const w = ensureMenuWindow()
-    // 复用窗口：每次弹出前刷一次透明底，防止隐藏/再显示后丢透明（圆角露出白角）
     try {
       w.setBackgroundColor('#00000000')
     } catch {}
-    // 窗口比卡片大 CARD_SHADOW_PAD：卡片要落在 (x,y)，窗口就整体左上偏移
     const winW = MENU_WIDTH + CARD_SHADOW_PAD * 2
-    const winH = MENU_HEIGHT + CARD_SHADOW_PAD * 2
+    const winH = targetH + CARD_SHADOW_PAD * 2
     w.setBounds({ x: Math.round(x) - CARD_SHADOW_PAD, y: y - CARD_SHADOW_PAD, width: winW, height: winH })
-    // 先发数据再 show，避免"先闪一个空面板再填上数字/列表"。
-    // 但**首次**打开时页面可能还没加载完 → 那次会丢，靠 menu:ready 补发（见 menu-preload.cjs）。
-    lastMenuData = {
-      sessions,
-      primarySessionId: primary,
-      selectedSessionId,
-      tokens: body?.tokens ?? payload?.tokens ?? null,
-      focusInput: payload?.focusInput === true,
-      // 插件在线小点要在**首次打开**时就显示正确状态，不能等下一次连接变化
-      // （那时候可能早就连上了，`pushMenuLink` 不会再推）
-      link: lastLink,
-    }
+    lastMenuData = hubData
     w.webContents.send('menu:data', lastMenuData)
     w.show()
-    w.focus() // 要焦点才能打字、靠 blur 自动收起（Esc 也才好用）
-    // 菜单窗同样防 DPI 漂移：跨屏时系统会按物理像素重算窗口，DIP 尺寸一变
-    // 卡片就会被裁或者四周留透明边（和桌宠窗口 534×586 那个坑同源）。
+    w.focus()
     setTimeout(() => {
       if (w.isDestroyed()) return
       const b = w.getBounds()
-      const expectW = winW
-      const expectH = winH
+      const expectW = MENU_WIDTH + CARD_SHADOW_PAD * 2
+      const expectH = currentMenuHeight + CARD_SHADOW_PAD * 2
       if (b.width !== expectW || b.height !== expectH) {
         log(`菜单窗尺寸漂移 ${b.width}×${b.height} → 纠正回 ${expectW}×${expectH}`)
         w.setBounds({ x: b.x, y: b.y, width: expectW, height: expectH })
       }
     }, 150)
     log(
-      `操作面板：桌宠(${pet.x},${pet.y} ${pet.width}×${pet.height}) → 面板(${Math.round(x)},${y})；` +
-        `会话 ${sessions.length} 个，目标 ${selectedSessionId ?? '（无）'}；` +
+      `状态面板：桌宠(${pet.x},${pet.y} ${pet.width}×${pet.height}) → 面板(${Math.round(x)},${y})；` +
+        `会话 ${sessions.length} 个，待审批 ${urgent.length} 个；` +
         `身体竖直范围 ${band === null ? '未知（退回窗口中心）' : `${Math.round(band.top)}..${Math.round(band.bottom)}，中心 ${Math.round(band.centerY)}`}`,
     )
     if (process.env.PET_SNAPSHOT_MENU) captureWindowSnapshot(w, process.env.PET_SNAPSHOT_MENU)
@@ -2019,10 +2233,9 @@ app.whenReady().then(async () => {
     menuWin.setAlwaysOnTop(true, 'screen-saver')
     menuWin.setMenuBarVisibility?.(false)
     menuWin.loadFile(join(here, 'renderer', 'menu.html'))
-    // 失焦即收起 —— 原生菜单也是这个行为。
-    // ⚠️ 但输入框**非空时不收**：字打了一半、鼠标点到别处就关掉，内容全没了（用户明确要求留着）。
+    // 失焦即收起（已移除输入框，不再需要防丢字拦截）
     menuWin.on('blur', () => {
-      if (!menuDirty) closeMenuWindow()
+      closeMenuWindow()
     })
     menuWin.on('closed', () => {
       menuWin = null
@@ -2162,6 +2375,10 @@ app.on('will-quit', () => {
   tray?.destroy()
   tray = null
   sseLink?.close()
+  codexWatcher?.stop()
+  agyWatcher?.stop()
+  if (hubSweepTimer !== null) clearInterval(hubSweepTimer)
+  hubServer?.close().catch(() => {})
 })
 
 app.on('window-all-closed', () => app.quit())

@@ -16,6 +16,8 @@ import { join } from 'node:path'
 
 /** 随发行包走的启动图标（相对仓库根） */
 export const LAUNCHER_ICON_REL = 'packages/pet-shell/launcher-icon.ico'
+/** 无黑窗、无安全警告弹窗的 VBS 静默启动器（相对仓库根） */
+export const LAUNCHER_VBS_REL = 'tools/start-pet.vbs'
 /** 图标落点的子目录名（ASCII） */
 export const ICON_SUBDIR = 'XilianPet'
 /** 落点的文件名（ASCII） */
@@ -29,6 +31,16 @@ export const LINK_NAME = '昔涟.lnk'
  */
 export function isAsciiPath(value) {
   return typeof value === 'string' && value !== '' && /^[\x20-\x7e]+$/.test(value)
+}
+
+/**
+ * 微软已签名的 Windows 脚本宿主路径。
+ * 快捷方式直接指向 `.cmd` 会触发 Windows "打开文件 - 安全警告（未知发布者）"并留一个黑框；
+ * 改指 `wscript.exe` + `tools/start-pet.vbs` 即可免弹窗且无黑窗。
+ */
+export function wscriptPath(env = process.env) {
+  const sysRoot = typeof env.SystemRoot === 'string' && env.SystemRoot !== '' ? env.SystemRoot : 'C:\\Windows'
+  return join(sysRoot, 'System32', 'wscript.exe')
 }
 
 /**
@@ -60,12 +72,16 @@ export function planShortcut({ repoRoot, env = process.env } = {}) {
   if (typeof repoRoot !== 'string' || repoRoot === '') throw new TypeError('planShortcut: repoRoot 必填')
   const root = pickIconRoot(env)
   if (!root.ok) return { ok: false, reason: root.reason }
+  const launcherScript = join(repoRoot, LAUNCHER_VBS_REL)
   return {
     ok: true,
     via: root.via,
     iconSource: join(repoRoot, LAUNCHER_ICON_REL),
     iconDest: join(root.dir, ICON_FILE),
-    target: join(repoRoot, 'start-pet.cmd'),
+    target: wscriptPath(env),
+    arguments: `"${launcherScript}"`,
+    workingDirectory: repoRoot,
+    launcherScript,
     linkName: LINK_NAME,
   }
 }

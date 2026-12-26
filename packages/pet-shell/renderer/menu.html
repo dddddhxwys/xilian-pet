@@ -3,80 +3,45 @@
   <head>
     <meta charset="utf-8" />
     <!--
-      独立小窗 = 桌宠的**操作面板**（只有**右键她**这一条路会弹这个窗口）。
-      ⚠️ 这里原来写着"右键她 / 双击她都弹这个" —— **双击已经不做任何事**了
-      （用户 2026-10-05 明确要求去掉"双击唤起面板"，见 pet.js 的 contextmenu 段）。
-      过期注释比没有注释更糟：README 里的交互说明就被它带错过一次。
-      为什么都塞在这里：桌宠窗口只有 260×300，她本体占满，
-      在里面放输入条必然压住她的裙摆和脚（实测 28px 重叠），也没地方放会话列表。
-      所以：底部那条输入条整个删掉，操作全搬到这里。
-
-      内容：
-        · 头部 —— 项目图标 + 昔涟 + 峰谷胶囊 + ⚙（面板里**只放这一个设置入口**，用户要求）
-          · 峰谷胶囊（2026-11-07 新增，用户要求）：判断此刻是 DeepSeek 的峰价还是空闲价。
-            放在头部行里而不是单独一行 —— 用户选的就是"塞进头部"，好处是**卡片高度不用改**
-            （面板高度 320 是定死的，展开会话列表时只剩 9px 余量，单独一行要 +34 才放得下）。
-        · 派活目标 —— 最近 3 个会话，点一行切换（**只切换"派活发给谁"，不是切 DSH 界面**）
-        · 多行输入（Enter 发送 / Shift+Enter 换行）
-        · 派活 / 打断
-        · 一行状态：本次 tokens · 缓存命中 · 插件（SSE）连接状态
-
-      阶段 3 换皮：珍珠白 + 星星暗纹 + 字号三档（token 见 tokens.css）。
-      CSP：只有本地文件，不加载 PixiJS/Live2D，所以不需要 eval 相关放行；
-           头像来自 packages/pet-plugin/icon.webp（file: 放行）。
+      独立小窗 = 昔涟桌宠的右键状态看板（v2：去掉派活与打断，面向多 Agent 架构重构）。
+      内容分层：
+        · 头部：头像 + 昔涟 + 全局状态胶囊 + 设置入口（⚙）
+        · 来源栏：各 Agent 连通状态胶囊（状态可视化 + 点击筛选二合一）
+        · 主体：按行动优先级渲染（需要你处理 > 协作链路 > 活跃/已完成会话）
+        · 底部：上下文扩展条（仅当 DeepSeek / DSH 在线时挂载峰谷时段 + tokens + 缓存）
     -->
     <meta
       http-equiv="Content-Security-Policy"
       content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' file:"
     />
-    <title>昔涟 · 菜单</title>
+    <title>昔涟 · 状态面板</title>
     <link rel="stylesheet" href="tokens.css" />
     <link rel="stylesheet" href="menu.css" />
   </head>
   <body>
     <div id="menu">
-      <!-- 头部：头像 + 名字 + ⚙（设置项不铺进面板，只放这一个按钮） -->
-      <div class="hd">
-        <img class="avatar" src="../../../packages/pet-plugin/icon.webp" alt="" />
-        <b>昔涟</b>
-        <!-- 峰谷胶囊：文案是「空闲 · 1 天 15 小时 后切换」，判定逻辑在 peak-time.js（可自测）。
-             初始文案故意写成中性的"峰谷"，避免脚本还没跑到时先谎报"空闲"。 -->
-        <span class="peakpill" id="peak" data-peak="off" title="">
-          <i></i><span id="peakText">峰谷</span>
-        </span>
-        <button type="button" id="settingsBtn" class="gear" title="设置" aria-label="打开设置">⚙</button>
+      <!-- 1. 头部：全局态势 + 设置 -->
+      <div class="m-hd">
+        <img class="m-avatar" src="../../../packages/pet-plugin/icon.webp" alt="昔涟" />
+        <div class="m-title-wrap">
+          <span class="m-name">昔涟</span>
+          <span class="m-global-pill" id="globalPill" data-tone="idle">连接中</span>
+        </div>
+        <button type="button" id="settingsBtn" class="m-icon-btn" title="设置" aria-label="打开设置">⚙</button>
       </div>
 
-      <div class="section-label">派活目标</div>
-      <!-- 折叠态：只显示当前目标 + 箭头；点它才展开列表（用户要求折叠起来） -->
-      <button type="button" id="target" class="target" aria-expanded="false">
-        <span class="dot" id="targetDot"></span>
-        <span class="title" id="targetTitle">—</span>
-        <span class="chevron" id="targetChevron">▾</span>
-      </button>
-      <div id="sessions" class="sessions" hidden></div>
+      <!-- 2. Agent 连通胶囊栏（状态 + 筛选二合一） -->
+      <div class="m-sources" id="sourceBar"></div>
 
-      <div class="sep"></div>
+      <!-- 3. 主画布：待处理 / 协作链 / 活跃会话 -->
+      <div class="m-body" id="menuBody"></div>
 
-      <textarea id="input" rows="3" placeholder="给 agent 派个活…（Enter 发送，Shift+Enter 换行）"></textarea>
-      <div class="actions">
-        <button type="button" id="send" class="item primary">派活</button>
-        <button type="button" id="interrupt" class="item danger">打断</button>
-      </div>
+      <!-- 4. 底部上下文条（DeepSeek 峰谷与用量按需挂载） -->
+      <div class="m-footer" id="menuFooter"></div>
 
-      <div class="sep"></div>
-      <!-- 三行压成一行（阶段 3）：本次 tokens · 缓存命中 · 插件连接状态。
-           保留原 ID（#tokens / #cache / #linkState），menu.js 不用改。 -->
-      <div class="status">
-        <span class="k">本次</span><b id="tokens">—</b>
-        <span class="k">缓存</span><b id="cache">—</b>
-        <b id="linkState" data-link="down">未连接</b>
-      </div>
-
-      <div id="hint" class="hint" hidden></div>
+      <!-- 轻量操作回馈条 -->
+      <div id="hint" class="m-toast" hidden></div>
     </div>
-    <!-- type="module"：menu.js 要 import peak-time.js / holidays.js（同一目录，CSP script-src 'self' 放行）。
-         模块脚本是 defer 的，执行时机在 DOM 解析完之后 —— 和原来把 <script> 放 body 末尾等价。 -->
     <script type="module" src="menu.js"></script>
   </body>
 </html>

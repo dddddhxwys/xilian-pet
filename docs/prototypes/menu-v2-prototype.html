@@ -1,0 +1,1560 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>昔涟桌宠 · 多 Agent 菜单 UI v2 交互原型</title>
+    <style>
+      /* =====================================================================
+         1. 设计 Token：继承 packages/pet-shell/renderer/tokens.css 的珍珠白基因
+            并新增暗色（δ-me13）变量集，支持一键切换体验
+         ===================================================================== */
+      :root {
+        /* 珍珠白三层表面 */
+        --xl-page: #f4eff2;
+        --xl-card: #fffdfe;
+        --xl-white: #ffffff;
+        --xl-soft: #fff6f9;
+        --xl-hover: #fff1f6;
+        --xl-subtle: #faf6f8;
+
+        /* 强调色（她的粉）+ 次强调（淡紫）+ 星光金 + 桌宠绿 + 警示红 */
+        --xl-accent: #e889a6;
+        --xl-accent-strong: #de7c9c;
+        --xl-accent-soft: #f2a3bc;
+        --xl-accent-bg: #fde4ec;
+        --xl-violet: #a98bd8;
+        --xl-violet-bg: #f3ecfc;
+        --xl-gold: #d9b45e;
+        --xl-gold-text: #9e721b;
+        --xl-gold-bg: #fdf6e4;
+        --xl-green: #5ba98b;
+        --xl-green-bg: #ebf7f2;
+        --xl-red: #d96b78;
+        --xl-red-bg: #fdecef;
+        --xl-blue: #6a9be0;
+        --xl-blue-bg: #eef4fc;
+
+        /* 文字四档 */
+        --xl-text: #2e2a33;
+        --xl-text-strong: #3a3242;
+        --xl-text-2: #6e6779;
+        --xl-text-3: #9a93a6;
+        --xl-text-4: #c0b8c8;
+
+        /* 线条与粉调阴影 */
+        --xl-line: rgba(46, 42, 51, 0.07);
+        --xl-line-2: rgba(46, 42, 51, 0.11);
+        --xl-accent-line: rgba(232, 137, 166, 0.35);
+        --xl-shadow-card: 0 12px 32px rgba(46, 42, 51, 0.1), 0 2px 6px rgba(232, 137, 166, 0.12), inset 0 1px 0 #fff;
+        --xl-shadow-soft: 0 1px 3px rgba(46, 42, 51, 0.06);
+
+        /* 渐变 */
+        --xl-grad-card: linear-gradient(180deg, #ffffff 0%, #fffbfc 58%, #fff6f9 100%);
+        --xl-grad-accent: linear-gradient(135deg, #f2a3bc, #e889a6 55%, #de7c9c);
+        --xl-grad-urgent: linear-gradient(135deg, #fffaf0 0%, #fff4f7 100%);
+        --xl-grad-collab: linear-gradient(135deg, #faf7ff 0%, #fff7fa 100%);
+
+        /* 预览画布背景 */
+        --stage-bg: radial-gradient(circle at 20% 20%, #f9eff5 0%, #ebe7f1 48%, #e2e6ef 100%);
+        --panel-bg: rgba(255, 255, 255, 0.78);
+        --panel-border: rgba(46, 42, 51, 0.08);
+      }
+
+      [data-theme="dark"] {
+        --xl-page: #14131a;
+        --xl-card: #1c1a24;
+        --xl-white: #252230;
+        --xl-soft: #2a2433;
+        --xl-hover: #322b3e;
+        --xl-subtle: #201d29;
+
+        --xl-accent: #f097b3;
+        --xl-accent-strong: #e889a6;
+        --xl-accent-soft: #f5b2c7;
+        --xl-accent-bg: rgba(240, 151, 179, 0.16);
+        --xl-violet: #bea4ea;
+        --xl-violet-bg: rgba(190, 164, 234, 0.16);
+        --xl-gold: #e5c372;
+        --xl-gold-text: #f0cf82;
+        --xl-gold-bg: rgba(229, 195, 114, 0.14);
+        --xl-green: #6ec4a3;
+        --xl-green-bg: rgba(110, 196, 163, 0.14);
+        --xl-red: #ee828f;
+        --xl-red-bg: rgba(238, 130, 143, 0.15);
+        --xl-blue: #84b3f0;
+        --xl-blue-bg: rgba(132, 179, 240, 0.14);
+
+        --xl-text: #f0ebf4;
+        --xl-text-strong: #ffffff;
+        --xl-text-2: #b8b0c4;
+        --xl-text-3: #837b91;
+        --xl-text-4: #5a5468;
+
+        --xl-line: rgba(255, 255, 255, 0.08);
+        --xl-line-2: rgba(255, 255, 255, 0.13);
+        --xl-accent-line: rgba(240, 151, 179, 0.35);
+        --xl-shadow-card: 0 18px 42px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.06);
+        --xl-shadow-soft: 0 1px 4px rgba(0, 0, 0, 0.3);
+
+        --xl-grad-card: linear-gradient(180deg, #211e2b 0%, #1b1924 60%, #191620 100%);
+        --xl-grad-urgent: linear-gradient(135deg, rgba(229, 195, 114, 0.12) 0%, rgba(240, 151, 179, 0.1) 100%);
+        --xl-grad-collab: linear-gradient(135deg, rgba(190, 164, 234, 0.12) 0%, rgba(240, 151, 179, 0.08) 100%);
+
+        --stage-bg: radial-gradient(circle at 22% 18%, #241f30 0%, #15141d 55%, #0f0f15 100%);
+        --panel-bg: rgba(28, 26, 36, 0.78);
+        --panel-border: rgba(255, 255, 255, 0.08);
+      }
+
+      * {
+        margin: 0;
+        padding: 0;
+        box-sizing: border-box;
+      }
+
+      body {
+        min-height: 100vh;
+        background: var(--stage-bg);
+        color: var(--xl-text);
+        font-family: "Microsoft YaHei", "PingFang SC", system-ui, -apple-system, sans-serif;
+        display: flex;
+        flex-direction: column;
+        transition: background 200ms ease, color 200ms ease;
+      }
+
+      /* =====================================================================
+         2. 顶部原型控制台（仅用于预览交互，不属于桌宠菜单本身）
+         ===================================================================== */
+      .toolbar {
+        position: sticky;
+        top: 0;
+        z-index: 20;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 10px;
+        padding: 12px 22px;
+        background: var(--panel-bg);
+        backdrop-filter: blur(12px);
+        border-bottom: 1px solid var(--panel-border);
+      }
+
+      .toolbar-brand {
+        font-size: 13px;
+        font-weight: 700;
+        color: var(--xl-text);
+        margin-right: 8px;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .toolbar-brand span {
+        font-size: 11px;
+        font-weight: 500;
+        padding: 2px 7px;
+        border-radius: 999px;
+        background: var(--xl-accent-bg);
+        color: var(--xl-accent-strong);
+      }
+
+      .scene-tabs {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        flex: 1;
+      }
+
+      .scene-btn {
+        border: 1px solid var(--xl-line-2);
+        background: var(--xl-white);
+        color: var(--xl-text-2);
+        font-size: 12px;
+        padding: 5px 11px;
+        border-radius: 999px;
+        cursor: pointer;
+        transition: all 140ms ease;
+      }
+
+      .scene-btn:hover {
+        border-color: var(--xl-accent-line);
+        color: var(--xl-text);
+      }
+
+      .scene-btn.active {
+        background: var(--xl-grad-accent);
+        border-color: transparent;
+        color: #fff;
+        font-weight: 600;
+        box-shadow: 0 4px 10px rgba(232, 137, 166, 0.35);
+      }
+
+      .theme-toggle {
+        border: 1px solid var(--xl-line-2);
+        background: var(--xl-white);
+        color: var(--xl-text-2);
+        font-size: 12px;
+        padding: 5px 11px;
+        border-radius: 999px;
+        cursor: pointer;
+      }
+
+      .theme-toggle:hover {
+        border-color: var(--xl-accent-line);
+        color: var(--xl-accent);
+      }
+
+      /* =====================================================================
+         3. 主舞台：左 1:1 桌宠菜单 + 气泡联动预览 / 右 场景解说与设计笔记
+         ===================================================================== */
+      .workspace {
+        flex: 1;
+        display: grid;
+        grid-template-columns: minmax(380px, 1.1fr) minmax(320px, 0.9fr);
+        gap: 28px;
+        max-width: 1160px;
+        width: 100%;
+        margin: 0 auto;
+        padding: 32px 24px 48px;
+        align-items: start;
+      }
+
+      @media (max-width: 860px) {
+        .workspace {
+          grid-template-columns: 1fr;
+        }
+      }
+
+      .stage-col {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 18px;
+      }
+
+      .stage-hint {
+        font-size: 12px;
+        color: var(--xl-text-3);
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+
+      /* 模拟桌宠气泡（展示「气泡只说最急的一件事，菜单看全景」的分工） */
+      .pet-bubble-preview {
+        width: 340px;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 8px 12px;
+        border-radius: 14px;
+        background: var(--xl-card);
+        border: 1px solid var(--xl-line);
+        box-shadow: var(--xl-shadow-soft);
+        font-size: 12px;
+        color: var(--xl-text-2);
+      }
+
+      .pet-bubble-tag {
+        font-size: 10.5px;
+        font-weight: 600;
+        padding: 2px 6px;
+        border-radius: 6px;
+        background: var(--xl-accent-bg);
+        color: var(--xl-accent-strong);
+        flex: none;
+      }
+
+      .pet-bubble-text {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      /* =====================================================================
+         4. 核心：昔涟新版右键菜单（1:1 真实尺寸：宽 340px，高弹性自适应）
+         ===================================================================== */
+      .pet-menu {
+        width: 340px;
+        max-height: 520px;
+        display: flex;
+        flex-direction: column;
+        padding: 11px 12px 10px;
+        border-radius: 16px;
+        background: var(--xl-grad-card);
+        border: 1px solid var(--xl-line);
+        box-shadow: var(--xl-shadow-card);
+        color: var(--xl-text);
+        user-select: none;
+        animation: menuIn 130ms ease-out;
+      }
+
+      @keyframes menuIn {
+        from {
+          opacity: 0;
+          transform: translateY(4px) scale(0.985);
+        }
+        to {
+          opacity: 1;
+          transform: translateY(0) scale(1);
+        }
+      }
+
+      /* ── 4.1 头部：昔涟 + 全局状态摘要 + 勿扰 + 设置 ── */
+      .m-hd {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex: none;
+        padding-bottom: 9px;
+      }
+
+      .m-avatar {
+        width: 26px;
+        height: 26px;
+        border-radius: 8px;
+        overflow: hidden;
+        flex: none;
+        background: var(--xl-grad-accent);
+        border: 1px solid var(--xl-line);
+        box-shadow: 0 2px 6px rgba(232, 137, 166, 0.28);
+        display: grid;
+        place-items: center;
+        color: #fff;
+        font-size: 12px;
+        font-weight: 700;
+      }
+
+      .m-avatar img {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        display: block;
+      }
+
+      .m-title-wrap {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        min-width: 0;
+        flex: 1;
+      }
+
+      .m-name {
+        font-size: 14px;
+        font-weight: 700;
+        letter-spacing: 0.3px;
+        color: var(--xl-text);
+        flex: none;
+      }
+
+      .m-global-pill {
+        font-size: 10.5px;
+        font-weight: 600;
+        padding: 2px 7px;
+        border-radius: 999px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .m-global-pill[data-tone="urgent"] {
+        background: var(--xl-gold-bg);
+        color: var(--xl-gold-text);
+      }
+      .m-global-pill[data-tone="running"] {
+        background: var(--xl-accent-bg);
+        color: var(--xl-accent-strong);
+      }
+      .m-global-pill[data-tone="done"] {
+        background: var(--xl-green-bg);
+        color: var(--xl-green);
+      }
+      .m-global-pill[data-tone="idle"] {
+        background: var(--xl-subtle);
+        color: var(--xl-text-3);
+      }
+      .m-global-pill[data-tone="warn"] {
+        background: var(--xl-red-bg);
+        color: var(--xl-red);
+      }
+
+      .m-icon-btn {
+        width: 24px;
+        height: 24px;
+        flex: none;
+        border: 1px solid var(--xl-line);
+        border-radius: 8px;
+        background: var(--xl-white);
+        color: var(--xl-text-2);
+        font-size: 12px;
+        display: grid;
+        place-items: center;
+        cursor: pointer;
+        box-shadow: var(--xl-shadow-soft);
+        transition: all 120ms ease;
+      }
+
+      .m-icon-btn:hover {
+        color: var(--xl-accent);
+        border-color: var(--xl-accent-line);
+      }
+
+      .m-icon-btn.muted {
+        background: var(--xl-accent-bg);
+        border-color: var(--xl-accent-line);
+        color: var(--xl-accent-strong);
+      }
+
+      /* ── 4.2 Agent 连通胶囊栏（解决“已连接不知道连着谁”+ 支持一键筛选） ── */
+      .m-sources {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 5px;
+        padding: 0 0 9px;
+        border-bottom: 1px solid var(--xl-line);
+        flex: none;
+      }
+
+      .src-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        height: 22px;
+        padding: 0 8px;
+        border-radius: 999px;
+        border: 1px solid var(--xl-line-2);
+        background: var(--xl-white);
+        color: var(--xl-text-2);
+        font-size: 11px;
+        cursor: pointer;
+        transition: all 130ms ease;
+      }
+
+      .src-chip:hover {
+        border-color: var(--xl-accent-line);
+        color: var(--xl-text);
+      }
+
+      .src-chip.selected {
+        background: var(--xl-accent-bg);
+        border-color: var(--xl-accent-line);
+        color: var(--xl-accent-strong);
+        font-weight: 600;
+      }
+
+      .src-chip.offline {
+        opacity: 0.62;
+        border-style: dashed;
+      }
+
+      .src-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        flex: none;
+      }
+      .src-dot.running {
+        background: var(--xl-accent);
+        box-shadow: 0 0 0 2px var(--xl-accent-bg);
+        animation: pulse 1.6s infinite;
+      }
+      .src-dot.urgent {
+        background: var(--xl-gold);
+        box-shadow: 0 0 0 2px var(--xl-gold-bg);
+      }
+      .src-dot.online {
+        background: var(--xl-green);
+      }
+      .src-dot.reconnecting {
+        background: var(--xl-red);
+        animation: pulse 1s infinite;
+      }
+      .src-dot.offline {
+        background: transparent;
+        border: 1.5px solid var(--xl-text-4);
+      }
+
+      @keyframes pulse {
+        0%, 100% { opacity: 1; transform: scale(1); }
+        50% { opacity: 0.45; transform: scale(0.85); }
+      }
+
+      .src-count {
+        font-size: 10px;
+        color: var(--xl-text-3);
+        font-variant-numeric: tabular-nums;
+      }
+
+      /* ── 4.3 主内容区（可滚动，按行动优先级分层） ── */
+      .m-body {
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto;
+        padding: 9px 0 6px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+
+      .m-body::-webkit-scrollbar {
+        width: 4px;
+      }
+      .m-body::-webkit-scrollbar-thumb {
+        background: var(--xl-line-2);
+        border-radius: 999px;
+      }
+
+      .sec-label {
+        font-size: 10.5px;
+        font-weight: 600;
+        color: var(--xl-text-3);
+        letter-spacing: 0.3px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 0 2px;
+      }
+
+      /* ── A. 待处理 / 审批 / 提问卡片（置顶） ── */
+      .urgent-card {
+        padding: 8px 9px;
+        border-radius: 11px;
+        background: var(--xl-grad-urgent);
+        border: 1px solid rgba(217, 180, 94, 0.36);
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+
+      .urgent-top {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .agent-badge {
+        font-size: 10px;
+        font-weight: 700;
+        padding: 1.5px 5.5px;
+        border-radius: 5px;
+        flex: none;
+        letter-spacing: 0.2px;
+      }
+      .agent-badge.dsh { background: var(--xl-blue-bg); color: var(--xl-blue); }
+      .agent-badge.agy { background: var(--xl-violet-bg); color: var(--xl-violet); }
+      .agent-badge.codex { background: var(--xl-green-bg); color: var(--xl-green); }
+
+      .urgent-title {
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--xl-text);
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .urgent-tag {
+        font-size: 10px;
+        font-weight: 600;
+        color: var(--xl-gold-text);
+        flex: none;
+      }
+
+      .urgent-detail {
+        font-size: 11.5px;
+        color: var(--xl-text-2);
+        line-height: 1.4;
+        background: var(--xl-white);
+        border: 1px solid var(--xl-line);
+        border-radius: 7px;
+        padding: 5px 7px;
+        font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .urgent-actions {
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 6px;
+      }
+
+      .btn-xs {
+        height: 23px;
+        padding: 0 9px;
+        border-radius: 7px;
+        font-size: 11px;
+        font-weight: 600;
+        cursor: pointer;
+        border: 1px solid var(--xl-line-2);
+        background: var(--xl-white);
+        color: var(--xl-text-2);
+        transition: all 120ms ease;
+      }
+      .btn-xs:hover {
+        border-color: var(--xl-accent-line);
+        color: var(--xl-text);
+      }
+      .btn-xs.primary {
+        background: var(--xl-grad-accent);
+        border-color: transparent;
+        color: #fff;
+      }
+      .btn-xs.danger:hover {
+        border-color: rgba(217, 107, 120, 0.45);
+        color: var(--xl-red);
+      }
+
+      /* ── B. 多 Agent 协作链路卡（Orchestrator -> Worker） ── */
+      .collab-card {
+        padding: 8px 9px;
+        border-radius: 12px;
+        background: var(--xl-grad-collab);
+        border: 1px solid var(--xl-accent-line);
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+
+      .collab-head {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .collab-title {
+        font-size: 12.5px;
+        font-weight: 600;
+        color: var(--xl-text);
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .collab-stage {
+        font-size: 10px;
+        font-weight: 600;
+        padding: 1.5px 6px;
+        border-radius: 999px;
+        background: var(--xl-white);
+        border: 1px solid var(--xl-line-2);
+        color: var(--xl-violet);
+        flex: none;
+      }
+
+      /* 阶段进度微条：规划 -> 委派执行 -> 验收 */
+      .stage-steps {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        font-size: 10px;
+        color: var(--xl-text-3);
+      }
+      .stage-step {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+      }
+      .stage-step.done { color: var(--xl-green); }
+      .stage-step.now { color: var(--xl-accent-strong); font-weight: 600; }
+      .stage-arrow { opacity: 0.45; }
+
+      .collab-workers {
+        margin-left: 6px;
+        padding-left: 9px;
+        border-left: 1.5px solid var(--xl-accent-line);
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+      }
+
+      .worker-row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 5px 7px;
+        border-radius: 8px;
+        background: var(--xl-white);
+        border: 1px solid var(--xl-line);
+        font-size: 11.5px;
+      }
+
+      .worker-text {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        color: var(--xl-text-2);
+      }
+
+      .worker-meta {
+        font-size: 10.5px;
+        color: var(--xl-text-3);
+        font-variant-numeric: tabular-nums;
+        flex: none;
+      }
+
+      /* ── C. 普通独立会话行 ── */
+      .session-row {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        padding: 7px 8px;
+        border-radius: 10px;
+        background: var(--xl-white);
+        border: 1px solid var(--xl-line);
+        transition: border-color 120ms ease, background 120ms ease;
+      }
+      .session-row:hover {
+        border-color: var(--xl-accent-line);
+        background: var(--xl-hover);
+      }
+
+      .session-main {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+
+      .session-line1 {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+      }
+
+      .session-title {
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--xl-text);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .session-activity {
+        font-size: 11px;
+        color: var(--xl-text-2);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .session-right {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-end;
+        gap: 3px;
+        flex: none;
+      }
+
+      .session-time {
+        font-size: 10px;
+        color: var(--xl-text-3);
+        font-variant-numeric: tabular-nums;
+      }
+
+      .ack-btn {
+        border: 1px solid rgba(91, 169, 139, 0.35);
+        background: var(--xl-green-bg);
+        color: var(--xl-green);
+        font-size: 10px;
+        font-weight: 600;
+        padding: 1px 6px;
+        border-radius: 999px;
+        cursor: pointer;
+      }
+      .ack-btn:hover {
+        filter: brightness(0.95);
+      }
+
+      /* 折叠的空闲会话行 */
+      .idle-toggle {
+        width: 100%;
+        border: none;
+        background: transparent;
+        color: var(--xl-text-3);
+        font-size: 11px;
+        padding: 4px 4px;
+        text-align: left;
+        cursor: pointer;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+      }
+      .idle-toggle:hover {
+        color: var(--xl-text-2);
+      }
+
+      .empty-state {
+        padding: 18px 10px;
+        text-align: center;
+        color: var(--xl-text-3);
+        font-size: 12px;
+        line-height: 1.6;
+        background: var(--xl-subtle);
+        border-radius: 10px;
+        border: 1px dashed var(--xl-line-2);
+      }
+
+      /* ── 4.4 底部上下文栏（按需挂载，不再把 DeepSeek 峰谷写死在全局头部） ── */
+      .m-footer {
+        flex: none;
+        padding-top: 8px;
+        border-top: 1px solid var(--xl-line);
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+
+      .ctx-strip {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        padding: 5px 8px;
+        border-radius: 8px;
+        background: var(--xl-subtle);
+        border: 1px solid var(--xl-line);
+        font-size: 10.5px;
+        color: var(--xl-text-2);
+        font-variant-numeric: tabular-nums;
+      }
+
+      .ctx-left {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        min-width: 0;
+      }
+
+      .peak-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        flex: none;
+      }
+      .peak-dot.off { background: var(--xl-green); }
+      .peak-dot.on { background: var(--xl-gold); }
+
+      .ctx-right {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        color: var(--xl-text-3);
+        flex: none;
+      }
+      .ctx-right b {
+        color: var(--xl-text);
+        font-weight: 600;
+      }
+
+      .toast-bar {
+        font-size: 11px;
+        color: var(--xl-accent-strong);
+        background: var(--xl-accent-bg);
+        border-radius: 7px;
+        padding: 4px 8px;
+        text-align: center;
+        display: none;
+      }
+      .toast-bar.show {
+        display: block;
+      }
+
+      /* =====================================================================
+         5. 右侧设计拆解面板（说明当前场景解决了什么实际痛点）
+         ===================================================================== */
+      .notes-card {
+        background: var(--panel-bg);
+        backdrop-filter: blur(12px);
+        border: 1px solid var(--panel-border);
+        border-radius: 16px;
+        padding: 18px 20px;
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+      }
+
+      .notes-card h2 {
+        font-size: 15px;
+        color: var(--xl-text);
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .scene-desc {
+        font-size: 13px;
+        line-height: 1.65;
+        color: var(--xl-text-2);
+        padding: 10px 12px;
+        border-radius: 10px;
+        background: var(--xl-white);
+        border: 1px solid var(--xl-line);
+      }
+
+      .design-points {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+
+      .dp-item {
+        font-size: 12.5px;
+        line-height: 1.55;
+        color: var(--xl-text-2);
+        padding-left: 11px;
+        border-left: 2.5px solid var(--xl-accent-soft);
+      }
+
+      .dp-item strong {
+        color: var(--xl-text);
+        display: block;
+        margin-bottom: 2px;
+      }
+    </style>
+  </head>
+  <body>
+    <!-- 顶部原型场景切换栏 -->
+    <div class="toolbar">
+      <div class="toolbar-brand">
+        昔涟桌宠 UI v2 原型
+        <span>可交互</span>
+      </div>
+      <div class="scene-tabs" id="sceneTabs"></div>
+      <button type="button" class="theme-toggle" id="themeToggle">🌙 暗色 δ-me13</button>
+    </div>
+
+    <div class="workspace">
+      <!-- 左侧：1:1 真实菜单原型 + 桌宠气泡分工预览 -->
+      <div class="stage-col">
+        <div class="stage-hint">
+          <span>1:1 右键菜单预览（宽 340px · 高度随内容弹性伸缩）</span>
+        </div>
+
+        <!-- 桌宠本体气泡：只报最紧急/最活跃的一条 -->
+        <div class="pet-bubble-preview" id="bubblePreview">
+          <span class="pet-bubble-tag">桌宠气泡</span>
+          <span class="pet-bubble-text" id="bubbleText">—</span>
+        </div>
+
+        <!-- 新版右键菜单本体 -->
+        <div class="pet-menu" id="petMenu">
+          <!-- 1. 头部 -->
+          <div class="m-hd">
+            <div class="m-avatar" id="avatarBox">
+              <img
+                src="../../packages/pet-plugin/icon.webp"
+                alt="昔涟"
+                onerror="this.remove(); document.getElementById('avatarBox').textContent='昔';"
+              />
+            </div>
+            <div class="m-title-wrap">
+              <span class="m-name">昔涟</span>
+              <span class="m-global-pill" id="globalPill" data-tone="idle">—</span>
+            </div>
+            <button type="button" class="m-icon-btn" id="muteBtn" title="暂停桌面气泡提示（菜单仍实时更新）">🔔</button>
+            <button type="button" class="m-icon-btn" id="settingsBtn" title="打开设置">⚙</button>
+          </div>
+
+          <!-- 2. Agent 连通胶囊栏（状态 + 筛选二合一） -->
+          <div class="m-sources" id="sourceBar"></div>
+
+          <!-- 3. 主画布：按行动优先级渲染（待处理 > 多 Agent 协作链 > 独立活跃 > 折叠空闲） -->
+          <div class="m-body" id="menuBody"></div>
+
+          <!-- 4. 底部上下文扩展条（DeepSeek 峰谷/用量按需挂载，不写死在全局头部） -->
+          <div class="m-footer" id="menuFooter"></div>
+
+          <div class="toast-bar" id="toastBar"></div>
+        </div>
+      </div>
+
+      <!-- 右侧：场景说明 & 核心设计逻辑 -->
+      <div class="notes-card">
+        <h2 id="noteTitle">场景说明</h2>
+        <div class="scene-desc" id="noteDesc"></div>
+        <div class="design-points" id="notePoints"></div>
+      </div>
+    </div>
+
+    <script>
+      /* =====================================================================
+         模拟 5 个真实使用场景，全面验证 UI 在不同状态下的表现
+         ===================================================================== */
+      const SCENES = [
+        {
+          id: 'collab',
+          label: '1. 多 Agent 协作验收',
+          bubble: '[AGY 验收中] Codex 已改完 4 个文件，正在跑回归测试…',
+          title: '场景 1：Antigravity 指挥 Codex 干活并验收 + DSH 后台调研',
+          desc: '你让 Antigravity 拆解需求并委派 Codex 改代码，Codex 跑完交回 Antigravity 验收；同时 DSH 在后台顺手查一份文档。点上方 Agent 胶囊可按来源筛选，点「收下 ✓」可消掉已完成提醒。',
+          points: [
+            ['协作树替代平铺列表', 'Antigravity 和 Codex 不是两条孤立记录，而是用「主控 → 缩进子任务 + 阶段微条（规划 → 委派 → 验收）」连成一张卡，一眼看清谁在等谁、当前卡在哪一步。'],
+            ['来源胶囊 = 连通状态 + 筛选器', '彻底取代旧版右下角单个「已连接」。绿点/呼吸粉点/虚线灰点一眼看出 DSH、AGY、Codex 各自在线状态；点击即可只看某一个 Agent。'],
+            ['DeepSeek 峰谷下沉到底部上下文条', '因为 DSH 也在运行，底部自动挂载 DeepSeek 空闲时段与缓存统计；如果只开 AGY+Codex，这条会自动隐身。'],
+          ],
+          sources: [
+            { id: 'agy', name: 'AGY', status: 'running', detail: 'Antigravity · 已连接 (local hook)', activeCount: 1 },
+            { id: 'codex', name: 'Codex', status: 'online', detail: 'Codex CLI/App · 已连接 (session watch)', activeCount: 0 },
+            { id: 'dsh', name: 'DSH', status: 'running', detail: 'DSH · 127.0.0.1:63974 (SSE)', activeCount: 1 },
+          ],
+          urgent: [],
+          collabs: [
+            {
+              id: 'c1',
+              orchestrator: 'agy',
+              title: '登录态刷新重构',
+              stageIndex: 2, // 0=规划 1=委派 2=验收
+              stages: ['规划', '委派执行', '验收中'],
+              stageText: '验收中',
+              activity: '正在比对 Codex 的 diff 并核对边界测试',
+              workers: [
+                { id: 'w1', source: 'codex', text: '修改 auth.ts / refresh.ts 等 4 个文件', status: 'done', elapsed: '1m 42s' },
+                { id: 'w2', source: 'codex', text: '补充 token 过期单测（12/12 通过）', status: 'done', elapsed: '38s' },
+              ],
+            },
+          ],
+          sessions: [
+            { id: 's1', source: 'dsh', title: '调研 Electron 窗口透明穿透方案', state: 'running', activity: '正在搜索代码与文档…', elapsed: '24s' },
+            { id: 's2', source: 'dsh', title: '整理发版清单', state: 'idle', activity: '空闲', elapsed: '18m 前' },
+            { id: 's3', source: 'agy', title: '日常问答', state: 'idle', activity: '空闲', elapsed: '1h 前' },
+          ],
+          deepseekContext: {
+            visible: true,
+            peak: false,
+            peakText: 'DeepSeek 空闲价 · 2h 14m 后切高峰',
+            tokens: '12.4 万',
+            cache: '86%',
+          },
+        },
+        {
+          id: 'urgent',
+          label: '2. 混合审批与提问',
+          bubble: '[DSH 待审批] 请求执行命令：git push origin feat/hub',
+          title: '场景 2：高优先级卡点（DSH 就地审批 + Antigravity 方案确认）',
+          desc: '两个 Agent 同时卡住等你出手，但它们的能力边界不同：DSH 插件支持直接点「允许/拒绝」，Antigravity 需要切回主窗口确认方案。试着点一下卡片里的按钮体验交互。',
+          points: [
+            ['按「行动优先级」置顶', '卡住等你的事项永远排在最顶层（哪怕下面还有正在跑的任务），保证右键扫一眼就能立刻处理阻塞点。'],
+            ['诚实区分能力边界', 'DSH 卡片直接提供「允许 / 拒绝」就地放行；Antigravity / Codex 不强行做假按钮，明确给出「切回窗口 ↗」，交互预期清晰不误导。'],
+            ['耗时辅助判断卡死', '下方运行中的任务显示已持续耗时（例如 4m 12s），跑太久一眼就能察觉。'],
+          ],
+          sources: [
+            { id: 'dsh', name: 'DSH', status: 'urgent', detail: 'DSH · 有 1 项待审批', activeCount: 1 },
+            { id: 'agy', name: 'AGY', status: 'urgent', detail: 'Antigravity · 等待你的确认', activeCount: 1 },
+            { id: 'codex', name: 'Codex', status: 'running', detail: 'Codex · 执行中', activeCount: 1 },
+          ],
+          urgent: [
+            {
+              id: 'u1',
+              source: 'dsh',
+              kind: 'approval',
+              tag: '高危审批',
+              title: '发布前检查 · 请求执行命令',
+              detail: 'pwsh: git push origin feat/multi-agent-hub',
+              canDecideInline: true,
+            },
+            {
+              id: 'u2',
+              source: 'agy',
+              kind: 'question',
+              tag: '等你确认',
+              title: '数据库迁移方案选择',
+              detail: '询问：需要保留旧表做双写兼容，还是直接原地迁移？',
+              canDecideInline: false,
+            },
+          ],
+          collabs: [],
+          sessions: [
+            { id: 's10', source: 'codex', title: '批量重构测试用例', state: 'running', activity: '正在运行 vitest…', elapsed: '4m 12s' },
+          ],
+          deepseekContext: {
+            visible: true,
+            peak: true,
+            peakText: 'DeepSeek 高峰价（2x）· 45m 后切空闲',
+            tokens: '38.2 万',
+            cache: '71%',
+          },
+        },
+        {
+          id: 'no-dsh',
+          label: '3. 仅 AGY + Codex（无 DSH）',
+          bubble: '[Codex 已完成] 接口类型生成完毕（耗时 51s）',
+          title: '场景 3：不开 DSH，纯用 Antigravity + Codex 工作',
+          desc: '桌宠不再绑死 DSH！即便 DSH 根本没启动，桌宠依然正常汇总 Antigravity 和 Codex 的状态。注意看底部：DeepSeek 峰谷与 DSH token 栏自动隐身，换成了通用今日摘要。',
+          points: [
+            ['DeepSeek 峰谷按需隐身', '解决你提到的痛点：不用 DeepSeek 时，头顶和底部都不会出现无关的峰谷时段和缓存命中率，界面极度干净。'],
+            ['完成项支持一键「收下 ✓」', 'Codex 刚跑完一个任务，挂在顶部提醒你收货；你瞄一眼点「收下 ✓」，它立刻安静归位，不会一直亮绿标打扰你。'],
+            ['离线来源不占主区域', 'DSH 未启动只在上方的来源条里显示一个极轻的虚线灰胶囊，不会弹红字报错吓人。'],
+          ],
+          sources: [
+            { id: 'agy', name: 'AGY', status: 'running', detail: 'Antigravity · 已连接', activeCount: 1 },
+            { id: 'codex', name: 'Codex', status: 'online', detail: 'Codex · 已连接', activeCount: 1 },
+            { id: 'dsh', name: 'DSH', status: 'offline', detail: 'DSH · 未启动', activeCount: 0 },
+          ],
+          urgent: [],
+          collabs: [
+            {
+              id: 'c2',
+              orchestrator: 'agy',
+              title: 'OpenAPI 客户端生成',
+              stageIndex: 1,
+              stages: ['规划', '委派执行', '验收'],
+              stageText: '委派中',
+              activity: '等待 Codex 生成 schema 与调用封装',
+              workers: [
+                { id: 'w3', source: 'codex', text: '正在写入 src/api/client.ts', status: 'running', elapsed: '29s' },
+              ],
+            },
+          ],
+          sessions: [
+            { id: 's20', source: 'codex', title: '修复暗色模式滚动条样式', state: 'done', activity: '已完成 · 修改 2 个文件', elapsed: '刚刚' },
+          ],
+          deepseekContext: {
+            visible: false,
+          },
+          generalFooter: '今日已完成 6 项 · 2 个 Agent 在线',
+        },
+        {
+          id: 'dsh-only',
+          label: '4. 仅 DSH 单兵模式',
+          bubble: '[DSH] 正在修改 packages/pet-shell/main.js',
+          title: '场景 4：只用 DSH 单一 Agent 时的极简自适应',
+          desc: '如果你某天只开了 DSH（老用户习惯），界面不会出现一堆空荡荡的多 Agent 占位框，而是自动收缩成一张极轻巧的卡片，高度比老版 320px 小了一大截。',
+          points: [
+            ['单源不冗余', '砍掉派活输入框和打断按钮后，单 Agent 卡片极其轻盈，右键弹出几乎不遮挡屏幕。'],
+            ['保留老用户核心信息', 'DeepSeek 空闲价倒计时、本次 tokens、缓存命中率、活跃会话状态一个没少，只是放到了更合理的层次里。'],
+          ],
+          sources: [
+            { id: 'dsh', name: 'DSH', status: 'running', detail: 'DSH · 127.0.0.1:55514 (SSE)', activeCount: 1 },
+          ],
+          urgent: [],
+          collabs: [],
+          sessions: [
+            { id: 's30', source: 'dsh', title: '优化桌宠菜单窗口高度自适应', state: 'running', activity: '修改了文件 main.js', elapsed: '15s' },
+            { id: 's31', source: 'dsh', title: '核对 308 项自测用例', state: 'done', activity: '已完成 · 全部通过', elapsed: '3m 前' },
+          ],
+          deepseekContext: {
+            visible: true,
+            peak: false,
+            peakText: 'DeepSeek 空闲价 · 1 天 15 小时后切换',
+            tokens: '5.6 万',
+            cache: '91%',
+          },
+        },
+        {
+          id: 'trouble',
+          label: '5. 空闲 / 断连排障态',
+          bubble: '大家都歇着呢（DSH 正在尝试重连…）',
+          title: '场景 5：全部空闲 + 某个 Agent 异常断连',
+          desc: '桌面安静无任务，同时 DSH 重启换了端口正在自动重连，Antigravity 正常在线，Codex 未启动。一眼就能看清每个来源的真实健康度，不再一头雾水。',
+          points: [
+            ['明确区分「未启动」和「异常断连」', 'Codex 没开是灰虚线（正常）；DSH 曾经连上但断了是红点闪烁（正在重连），鼠标悬停就能看到具体原因。'],
+            ['零噪音待机', '没有活跃任务时，菜单自动缩成极简小卡片，绝不强行刷存在感。'],
+          ],
+          sources: [
+            { id: 'agy', name: 'AGY', status: 'online', detail: 'Antigravity · 在线空闲', activeCount: 0 },
+            { id: 'dsh', name: 'DSH', status: 'reconnecting', detail: 'DSH · 断线重连中（6s 后重新发现端口）', activeCount: 0 },
+            { id: 'codex', name: 'Codex', status: 'offline', detail: 'Codex · 未启动', activeCount: 0 },
+          ],
+          urgent: [],
+          collabs: [],
+          sessions: [],
+          deepseekContext: {
+            visible: false,
+          },
+          generalFooter: '1 个在线 · 1 个重连中 · 1 个未启动',
+        },
+      ]
+
+      // 状态
+      let currentSceneIdx = 0
+      let selectedSource = null // null = 全部
+      let muted = false
+      let idleExpanded = false
+      let dismissedIds = new Set()
+      let decidedUrgentIds = new Set()
+      let toastTimer = null
+
+      const sceneTabsEl = document.getElementById('sceneTabs')
+      const themeToggleEl = document.getElementById('themeToggle')
+      const bubbleTextEl = document.getElementById('bubbleText')
+      const globalPillEl = document.getElementById('globalPill')
+      const sourceBarEl = document.getElementById('sourceBar')
+      const menuBodyEl = document.getElementById('menuBody')
+      const menuFooterEl = document.getElementById('menuFooter')
+      const muteBtnEl = document.getElementById('muteBtn')
+      const settingsBtnEl = document.getElementById('settingsBtn')
+      const toastBarEl = document.getElementById('toastBar')
+      const noteTitleEl = document.getElementById('noteTitle')
+      const noteDescEl = document.getElementById('noteDesc')
+      const notePointsEl = document.getElementById('notePoints')
+
+      function showToast(msg) {
+        toastBarEl.textContent = msg
+        toastBarEl.classList.add('show')
+        clearTimeout(toastTimer)
+        toastTimer = setTimeout(() => toastBarEl.classList.remove('show'), 2200)
+      }
+
+      function badgeLabel(src) {
+        if (src === 'dsh') return 'DSH'
+        if (src === 'agy') return 'AGY'
+        if (src === 'codex') return 'Codex'
+        return src.toUpperCase()
+      }
+
+      function renderTabs() {
+        sceneTabsEl.innerHTML = ''
+        SCENES.forEach((sc, idx) => {
+          const btn = document.createElement('button')
+          btn.type = 'button'
+          btn.className = 'scene-btn' + (idx === currentSceneIdx ? ' active' : '')
+          btn.textContent = sc.label
+          btn.onclick = () => {
+            currentSceneIdx = idx
+            selectedSource = null
+            idleExpanded = false
+            dismissedIds.clear()
+            decidedUrgentIds.clear()
+            renderAll()
+          }
+          sceneTabsEl.appendChild(btn)
+        })
+      }
+
+      function renderAll() {
+        renderTabs()
+        const sc = SCENES[currentSceneIdx]
+
+        // 1. 气泡预览
+        bubbleTextEl.textContent = muted ? '（已开启气泡勿扰，桌面不再弹气泡）' : sc.bubble
+
+        // 2. 过滤后的活跃数据
+        const activeUrgent = sc.urgent.filter(
+          (u) => !decidedUrgentIds.has(u.id) && (!selectedSource || u.source === selectedSource)
+        )
+        const activeCollabs = sc.collabs.filter(
+          (c) =>
+            !selectedSource ||
+            c.orchestrator === selectedSource ||
+            c.workers.some((w) => w.source === selectedSource)
+        )
+        const visibleSessions = sc.sessions.filter(
+          (s) => !selectedSource || s.source === selectedSource
+        )
+        const runningOrDone = visibleSessions.filter((s) => {
+          if (s.state === 'done' && dismissedIds.has(s.id)) return false
+          return s.state === 'running' || s.state === 'done'
+        })
+        const idleSessions = visibleSessions.filter(
+          (s) => s.state === 'idle' || (s.state === 'done' && dismissedIds.has(s.id))
+        )
+
+        // 3. 头部全局状态胶囊
+        const totalUrgent = sc.urgent.filter((u) => !decidedUrgentIds.has(u.id)).length
+        const totalRunning =
+          sc.collabs.length + sc.sessions.filter((s) => s.state === 'running').length
+        const totalDone = sc.sessions.filter((s) => s.state === 'done' && !dismissedIds.has(s.id)).length
+        const hasReconnect = sc.sources.some((s) => s.status === 'reconnecting')
+
+        if (totalUrgent > 0) {
+          globalPillEl.dataset.tone = 'urgent'
+          globalPillEl.textContent = `${totalUrgent} 项待处理`
+        } else if (totalRunning > 0) {
+          globalPillEl.dataset.tone = 'running'
+          globalPillEl.textContent = `${totalRunning} 项进行中`
+        } else if (totalDone > 0) {
+          globalPillEl.dataset.tone = 'done'
+          globalPillEl.textContent = `${totalDone} 项已完成`
+        } else if (hasReconnect) {
+          globalPillEl.dataset.tone = 'warn'
+          globalPillEl.textContent = '部分重连中'
+        } else {
+          globalPillEl.dataset.tone = 'idle'
+          globalPillEl.textContent = '全部空闲'
+        }
+
+        // 4. Agent 连通胶囊栏
+        sourceBarEl.innerHTML = ''
+        sc.sources.forEach((src) => {
+          const chip = document.createElement('button')
+          chip.type = 'button'
+          chip.className =
+            'src-chip' +
+            (selectedSource === src.id ? ' selected' : '') +
+            (src.status === 'offline' ? ' offline' : '')
+          chip.title = src.detail + '（点击筛选该 Agent）'
+          chip.innerHTML = `
+            <span class="src-dot ${src.status}"></span>
+            <span>${src.name}</span>
+            ${src.activeCount > 0 ? `<span class="src-count">${src.activeCount}</span>` : ''}
+          `
+          chip.onclick = () => {
+            selectedSource = selectedSource === src.id ? null : src.id
+            renderAll()
+          }
+          sourceBarEl.appendChild(chip)
+        })
+
+        // 5. 主体内容区
+        menuBodyEl.innerHTML = ''
+
+        // A. 待处理 / 审批 / 提问
+        if (activeUrgent.length > 0) {
+          const lbl = document.createElement('div')
+          lbl.className = 'sec-label'
+          lbl.innerHTML = `<span>需要你处理</span><span>${activeUrgent.length}</span>`
+          menuBodyEl.appendChild(lbl)
+
+          activeUrgent.forEach((u) => {
+            const card = document.createElement('div')
+            card.className = 'urgent-card'
+            card.innerHTML = `
+              <div class="urgent-top">
+                <span class="agent-badge ${u.source}">${badgeLabel(u.source)}</span>
+                <span class="urgent-title">${u.title}</span>
+                <span class="urgent-tag">${u.tag}</span>
+              </div>
+              <div class="urgent-detail" title="${u.detail}">${u.detail}</div>
+              <div class="urgent-actions">
+                ${
+                  u.canDecideInline
+                    ? `<button type="button" class="btn-xs danger" data-act="reject">拒绝</button>
+                       <button type="button" class="btn-xs primary" data-act="allow">允许一次</button>`
+                    : `<button type="button" class="btn-xs primary" data-act="focus">切回 ${badgeLabel(u.source)} 窗口 ↗</button>`
+                }
+              </div>
+            `
+            card.querySelectorAll('button').forEach((b) => {
+              b.onclick = () => {
+                const act = b.dataset.act
+                if (act === 'allow') {
+                  decidedUrgentIds.add(u.id)
+                  showToast(`已通过 ${badgeLabel(u.source)} 审批`)
+                  renderAll()
+                } else if (act === 'reject') {
+                  decidedUrgentIds.add(u.id)
+                  showToast(`已拒绝 ${badgeLabel(u.source)} 请求`)
+                  renderAll()
+                } else {
+                  showToast(`已聚焦到 ${badgeLabel(u.source)} 窗口`)
+                }
+              }
+            })
+            menuBodyEl.appendChild(card)
+          })
+        }
+
+        // B. 多 Agent 协作链路
+        if (activeCollabs.length > 0) {
+          const lbl = document.createElement('div')
+          lbl.className = 'sec-label'
+          lbl.innerHTML = `<span>协作进行中</span><span>主控 → 委派</span>`
+          menuBodyEl.appendChild(lbl)
+
+          activeCollabs.forEach((c) => {
+            const card = document.createElement('div')
+            card.className = 'collab-card'
+            const stepsHtml = c.stages
+              .map((st, i) => {
+                const cls = i < c.stageIndex ? 'done' : i === c.stageIndex ? 'now' : ''
+                const prefix = i < c.stageIndex ? '✓' : i === c.stageIndex ? '●' : '○'
+                return `<span class="stage-step ${cls}">${prefix} ${st}</span>`
+              })
+              .join('<span class="stage-arrow">→</span>')
+
+            const workersHtml = c.workers
+              .map(
+                (w) => `
+                <div class="worker-row">
+                  <span class="src-dot ${w.status === 'running' ? 'running' : 'online'}"></span>
+                  <span class="agent-badge ${w.source}">${badgeLabel(w.source)}</span>
+                  <span class="worker-text" title="${w.text}">${w.text}</span>
+                  <span class="worker-meta">${w.status === 'done' ? '✓ ' : ''}${w.elapsed}</span>
+                </div>
+              `
+              )
+              .join('')
+
+            card.innerHTML = `
+              <div class="collab-head">
+                <span class="agent-badge ${c.orchestrator}">${badgeLabel(c.orchestrator)}</span>
+                <span class="collab-title">${c.title}</span>
+                <span class="collab-stage">${c.stageText}</span>
+              </div>
+              <div class="stage-steps">${stepsHtml}</div>
+              <div class="session-activity">${c.activity}</div>
+              <div class="collab-workers">${workersHtml}</div>
+            `
+            menuBodyEl.appendChild(card)
+          })
+        }
+
+        // C. 独立活跃 / 刚完成会话
+        if (runningOrDone.length > 0) {
+          const lbl = document.createElement('div')
+          lbl.className = 'sec-label'
+          lbl.innerHTML = `<span>${activeCollabs.length > 0 ? '其他活跃会话' : '活跃会话'}</span><span>${runningOrDone.length}</span>`
+          menuBodyEl.appendChild(lbl)
+
+          runningOrDone.forEach((s) => {
+            const row = document.createElement('div')
+            row.className = 'session-row'
+            row.innerHTML = `
+              <span class="src-dot ${s.state === 'running' ? 'running' : 'online'}"></span>
+              <div class="session-main">
+                <div class="session-line1">
+                  <span class="agent-badge ${s.source}">${badgeLabel(s.source)}</span>
+                  <span class="session-title" title="${s.title}">${s.title}</span>
+                </div>
+                <div class="session-activity">${s.activity}</div>
+              </div>
+              <div class="session-right">
+                <span class="session-time">${s.elapsed}</span>
+                ${s.state === 'done' ? `<button type="button" class="ack-btn">收下 ✓</button>` : ''}
+              </div>
+            `
+            const ack = row.querySelector('.ack-btn')
+            if (ack) {
+              ack.onclick = (e) => {
+                e.stopPropagation()
+                dismissedIds.add(s.id)
+                showToast('已收下完成提醒')
+                renderAll()
+              }
+            }
+            menuBodyEl.appendChild(row)
+          })
+        }
+
+        // D. 折叠的空闲会话
+        if (idleSessions.length > 0) {
+          const toggle = document.createElement('button')
+          toggle.type = 'button'
+          toggle.className = 'idle-toggle'
+          toggle.innerHTML = `<span>另有 ${idleSessions.length} 个空闲会话</span><span>${idleExpanded ? '▴' : '▾'}</span>`
+          toggle.onclick = () => {
+            idleExpanded = !idleExpanded
+            renderAll()
+          }
+          menuBodyEl.appendChild(toggle)
+
+          if (idleExpanded) {
+            idleSessions.forEach((s) => {
+              const row = document.createElement('div')
+              row.className = 'session-row'
+              row.style.opacity = '0.72'
+              row.innerHTML = `
+                <span class="src-dot offline"></span>
+                <div class="session-main">
+                  <div class="session-line1">
+                    <span class="agent-badge ${s.source}">${badgeLabel(s.source)}</span>
+                    <span class="session-title">${s.title}</span>
+                  </div>
+                </div>
+                <span class="session-time">${s.elapsed}</span>
+              `
+              menuBodyEl.appendChild(row)
+            })
+          }
+        }
+
+        // E. 完全无内容时的优雅空态
+        if (
+          activeUrgent.length === 0 &&
+          activeCollabs.length === 0 &&
+          runningOrDone.length === 0 &&
+          idleSessions.length === 0
+        ) {
+          const empty = document.createElement('div')
+          empty.className = 'empty-state'
+          empty.innerHTML = selectedSource
+            ? `${badgeLabel(selectedSource)} 当前没有活跃任务<br/>再点一次上方胶囊查看全部`
+            : '此刻所有 Agent 都很安静 ✨<br/>有任务开始时会自动出现在这里'
+          menuBodyEl.appendChild(empty)
+        }
+
+        // 6. 底部上下文扩展栏（DeepSeek 峰谷按需显示，不再全局写死）
+        menuFooterEl.innerHTML = ''
+        const showDeepSeek =
+          sc.deepseekContext?.visible && (!selectedSource || selectedSource === 'dsh')
+
+        if (showDeepSeek) {
+          const strip = document.createElement('div')
+          strip.className = 'ctx-strip'
+          strip.title = '仅当 DeepSeek / DSH 在线时自动显示（也可在设置中手动常驻或关闭）'
+          strip.innerHTML = `
+            <div class="ctx-left">
+              <span class="peak-dot ${sc.deepseekContext.peak ? 'on' : 'off'}"></span>
+              <span>${sc.deepseekContext.peakText}</span>
+            </div>
+            <div class="ctx-right">
+              <span><b>${sc.deepseekContext.tokens}</b></span>
+              <span>缓存 <b>${sc.deepseekContext.cache}</b></span>
+            </div>
+          `
+          menuFooterEl.appendChild(strip)
+        } else {
+          const strip = document.createElement('div')
+          strip.className = 'ctx-strip'
+          strip.innerHTML = `
+            <div class="ctx-left">
+              <span>${sc.generalFooter || '多 Agent 观测中 · 点击上方来源可筛选'}</span>
+            </div>
+            <div class="ctx-right">
+              <span>v2 原型</span>
+            </div>
+          `
+          menuFooterEl.appendChild(strip)
+        }
+
+        // 7. 右侧说明卡片
+        noteTitleEl.textContent = sc.title
+        noteDescEl.textContent = sc.desc
+        notePointsEl.innerHTML = sc.points
+          .map(
+            ([head, body]) => `
+            <div class="dp-item">
+              <strong>${head}</strong>
+              ${body}
+            </div>
+          `
+          )
+          .join('')
+      }
+
+      muteBtnEl.onclick = () => {
+        muted = !muted
+        muteBtnEl.classList.toggle('muted', muted)
+        muteBtnEl.textContent = muted ? '🔕' : '🔔'
+        showToast(muted ? '已暂停桌面气泡提示' : '已恢复桌面气泡提示')
+        renderAll()
+      }
+
+      settingsBtnEl.onclick = () => {
+        showToast('此处打开设置小窗（外观 / 行为 / 数据源管理）')
+      }
+
+      themeToggleEl.onclick = () => {
+        const isDark = document.documentElement.dataset.theme === 'dark'
+        document.documentElement.dataset.theme = isDark ? 'light' : 'dark'
+        themeToggleEl.textContent = isDark ? '🌙 暗色 δ-me13' : '☀️ 亮色 忆晶珍珠'
+      }
+
+      renderAll()
+    </script>
+  </body>
+</html>

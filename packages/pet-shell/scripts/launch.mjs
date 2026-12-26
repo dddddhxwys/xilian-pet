@@ -104,6 +104,26 @@ console.log('[launch] ELECTRON_RUN_AS_NODE 已删除 =', !('ELECTRON_RUN_AS_NODE
 // 加上 `--no-sandbox` 就能正常打印 v44.4.5。所以启动前探测一次，失败就自动放宽。
 // 放宽的理由：宠物页面只加载本地文件（CSP 里 connect-src 'none'、img/script 仅 'self'），
 // 不加载任何远程内容，renderer 沙箱在这里不是主要防线。你自己终端里跑则会走默认沙箱。
+/**
+ * 检查 Electron 所在目录是否带 Windows 低完整性/DENY ACL（例如位于 AI 沙箱工作区内）。
+ *
+ * 2026-12-26 实测踩坑：单独把 `electron.exe` 设为 Medium 完整性后，主进程确实以 Medium 运行且
+ * 系统托盘正常显示，但 `electron.exe --version` 不会拉起渲染/GPU 子进程（探测假通过）；
+ * 真正开窗时 Chromium 沙箱子进程在带 Low Mandatory Level / Everyone:(DENY) 的目录里会以
+ * `0x80000003`（-2147483645）崩溃，导致「只有托盘、桌宠窗口空白/不见」。
+ * 这里补一道目录 ACL 检查：命中则自动回退到 `--no-sandbox`（主进程仍保持 Medium，托盘照常显示）；
+ * 普通发行包目录没有这些 ACL，仍走默认沙箱。
+ */
+function hasRestrictedElectronDir(dir) {
+  if (process.platform !== 'win32') return false
+  try {
+    const out = execSync(`icacls "${dir}"`, { encoding: 'utf8', timeout: 5000, windowsHide: true })
+    return /Low Mandatory Level|\(DENY\)/i.test(out)
+  } catch {
+    return false
+  }
+}
+
 const relaxFlags = []
 if (process.env.PET_FORCE_NO_SANDBOX === '1') {
   relaxFlags.push('--no-sandbox')
@@ -117,12 +137,16 @@ if (process.env.PET_FORCE_NO_SANDBOX === '1') {
   const probeDir = join(rootDir, 'packages', 'pet-shell', '.state', 'probe-user-data')
   mkdirSync(probeDir, { recursive: true })
   const probe = spawnSync(electronPath, ['--version', `--user-data-dir=${probeDir}`], { env, stdio: 'ignore', timeout: 20_000 })
-  if (probe.status === 0) {
+  const restrictedDir = probe.status === 0 && hasRestrictedElectronDir(dirname(electronPath))
+  if (probe.status === 0 && !restrictedDir) {
     console.log('[launch] Chromium 沙箱探测通过（带 user-data-dir），使用默认沙箱设置')
   } else {
     relaxFlags.push('--no-sandbox')
-    console.log(`[launch] Chromium 沙箱探测失败（exit=${probe.status}）→ 自动追加 ${relaxFlags.join(' ')}`)
-    console.log('[launch] 原因：受限令牌下 Chromium 无法初始化自带沙箱；宠物只加载本地文件，风险可控')
+    const why = restrictedDir
+      ? 'Electron 目录带 Low Mandatory Level / DENY ACL（沙箱子进程会 0x80000003 崩溃）'
+      : `exit=${probe.status}`
+    console.log(`[launch] Chromium 沙箱探测未通过（${why}）→ 自动追加 ${relaxFlags.join(' ')}`)
+    console.log('[launch] 原因：受限环境下 Chromium 沙箱子进程无法初始化；宠物只加载本地文件，风险可控')
   }
 }
 
@@ -157,8 +181,8 @@ const child = spawn(
     ...relaxFlags,
     `--user-data-dir=${userDataDir}`,
     join(packageDir, 'main.js'),
-    // --hit-debug / --check 是我们自己的开关，不能漏给 Electron
-    ...process.argv.slice(2).filter((a) => !['--check', '--hit-debug'].includes(a)),
+    // --hit-debug / --check / --silent 是我们自己的开关，不能漏给 Electron
+    ...process.argv.slice(2).filter((a) => !['--check', '--hit-debug', '--silent'].includes(a)),
   ],
   {
     stdio: 'inherit',

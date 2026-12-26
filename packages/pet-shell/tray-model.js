@@ -14,16 +14,15 @@ export const TRAY_TOOLTIP = '昔涟桌宠'
 
 /**
  * 托盘菜单模板（不含 Electron API，纯数据）。
- * @param {{visible: boolean}} state 桌宠窗口当前是否可见
- * @returns {Array<{ id?: string, type?: string, label?: string, accelerator?: string }>}
+ * 用户确认精简为三项：勿扰模式（勾选开关）、设置、退出。
+ * @param {{dnd?: boolean}} state 当前是否处于勿扰模式
+ * @returns {Array<{ id?: string, type?: string, label?: string, checked?: boolean, accelerator?: string }>}
  */
 export function buildTrayMenuTemplate(state) {
-  const visible = state?.visible === true
+  const dnd = state?.dnd === true
   return [
-    // 一项分两态：她可见时给"隐藏她"，藏起来时给"显示她"——托盘里最常见的操作放第一条
-    { id: 'toggle', label: visible ? '隐藏她' : '显示她', accelerator: TOGGLE_SHORTCUT },
+    { id: 'dnd', type: 'checkbox', label: '勿扰模式', checked: dnd },
     { id: 'settings', label: '设置…' },
-    { id: 'recenter', label: '回到她身边' },
     { type: 'separator' },
     { id: 'quit', label: '退出', accelerator: QUIT_SHORTCUT },
   ]
@@ -32,8 +31,8 @@ export function buildTrayMenuTemplate(state) {
 /**
  * 点托盘里某一项之后要做什么 —— 也做成纯函数返回一个**动作名**，
  * main.js 拿到动作名再调对应的 Electron 操作（便于单测）。
- * @returns {'toggle'|'settings'|'recenter'|'quit'|null}
+ * @returns {'dnd'|'settings'|'quit'|null}
  */
 export function trayActionFor(id) {
-  return ['toggle', 'settings', 'recenter', 'quit'].includes(id) ? id : null
+  return ['dnd', 'settings', 'quit'].includes(id) ? id : null
 }

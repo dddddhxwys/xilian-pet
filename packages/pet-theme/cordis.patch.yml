@@ -1,0 +1,20 @@
+# 昔涟 DSH 伴生主题挂载层（亮色：忆晶珍珠 / 暗色：δ-me13 渊蓝观测站）
+#
+# 两种挂载方式，任选其一：
+# 【方式 1｜bundle 安装（推荐）】
+#   随 packages/pet-theme 安装为独立 bundle。
+# 【方式 2｜免安装直挂（改 profile 的 cordis.patch.yml）】
+#   把下方 name 改为 packages/pet-theme/index.js 的 file URL 即可。
+
+- insert:
+    - id: xilian-theme
+      name: '@local/xilian-pet-theme'
+      config:
+        # 路由前缀（刻意避开 /api，避免被前缀路由拦截）
+        pathPrefix: '/xilian-theme'
+        # 是否启用《如我所书》欢迎页星盘完整动效
+        enableMotion: true
+        # 是否启用欢迎页进入新/旧会话时的 3D 开书 + 樱吹雪（亮）/ 蓝光矩阵扫描（暗）转场
+        enableTransition: true
+        # 是否启用右上角装饰线稿（亮色：涟漪与星瞳 / 暗色：蓝图星轨与微动效小方块）
+        enableDeco: true

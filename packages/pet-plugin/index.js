@@ -4,7 +4,8 @@
  * 职责：
  *  1. 观测 DSH 会话事件（session/event、agent/assistant-stream、tools/pre-execute）
  *  2. 归一化为桌宠事件 → 纯函数状态机 → 同源 SSE 推给 Electron 窗口
- *  3. 暴露反向操控入口：派活（followup）、中断（cancel）、聚焦（focus）
+ *  3. 暴露审批应答入口（`/approval`）与观测诊断端点（`/state`、`/events`、`/health`、`/debug/*`）
+ *     （派活 `POST /prompt` 与打断 `POST /interrupt` 已按用户要求整体移除）
  *
  * 形态：纯 ESM、零依赖、零构建。官方契约（references/host-plugin.md）：
  *   - Host-only bundle 需要 no dependencies / no install scripts / no build tool
@@ -15,12 +16,12 @@
  * 不影响 agent 行为。
  */
 
-import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 
 import { parsePetSettings, petSettingsPath, resolveApprovalViaPet } from './approval-config.js'
+import { classifyApproval } from './approval-risk.js'
 
 import {
   activityLabel,
@@ -85,42 +86,26 @@ const HEARTBEAT_MS = 15_000
  *   重启后 code 变大 = 新代码生效；code 没变 = 改的代码没被加载。
  * （注：`hmr.root` 实测无效，源码热重载不可用，只能靠重启。）
  */
-const CODE_REVISION = 29
+const CODE_REVISION = 31
 
 /**
- * 与 `@deepseek-ai/dsh-util-values` 的 `deepFreeze` 等价：递归冻结 + WeakSet 防循环。
+ * DSH 0.3.0 起，WebServer 的命名路由**默认要求鉴权**（浏览器有
+ * `dsh-desktop-session` Cookie；桌宠是独立 Electron 进程，没有这个 Cookie）。
+ * 于是桌宠的 health / SSE / 派活 / 审批全部拿到 401，发现流程直接失联。
+ *
+ * 桌宠只服务本机，所以这里只对 loopback 放行；非 loopback 仍交给 DSH 的
+ * 鉴权（不要给远程访问开后门）。`auth` 是 DSH 0.3.0 的 `WebRoute` 字段：
+ * `'anonymous' | 'required' | 'deny'`，也可以是同步判定函数。
  */
-function deepFreeze(value) {
-  const seen = new WeakSet()
-  const stack = [value]
-  while (stack.length > 0) {
-    const node = stack.pop()
-    if (node === null || typeof node !== 'object' || seen.has(node)) continue
-    seen.add(node)
-    Object.freeze(node)
-    for (const key of Object.getOwnPropertyNames(node)) stack.push(node[key])
+function loopbackAuth(request) {
+  const address = request?.socket?.remoteAddress
+  if (address === '127.0.0.1' || address === '::1' || address === '::ffff:127.0.0.1') {
+    return 'anonymous'
   }
-  return value
+  return 'required'
 }
 
-/**
- * 内置的 UserMessage 构造 —— 与官方 `createUserMessage` **逐字等价**。
- *
- * 为什么敢自己造（下面每条都从 `app.asar` 里读出来核实过，不是推测）：
- *   · `createUserMessage(input)` = `createMessage({ ...input, role: 'user' })`
- *   · `createMessage(input)`     = `deepFreeze(structuredClone({ ...input, id: brandString(randomUUID()) }))`
- *   · `brandString(v)` 的实现就是 `return v` —— `@deepseek-ai/dsh-brand` 自述
- *     "Duplicate-install-safe … keeps no runtime identity or mutable state, so
- *      independently installed copies produce interchangeable values"，
- *     即它只是**编译期**标记，运行时恒等。
- *   · `randomUUID()` 是标准 v4 UUID（`crypto.getRandomValues` 生成）。
- *
- * 所以官方产物 == `{ ...input, role: 'user', id: <v4 uuid> }` 的深拷贝 + 深冻结。
- * 字段与官方**完全一致（不多不少）**，`followup()` 收到的对象形状不变。
- */
-function makeUserMessage(input) {
-  return deepFreeze(structuredClone({ ...input, role: 'user', id: randomUUID() }))
-}
+// 派活（POST /prompt）与内置 UserMessage 构造已按用户要求移除。
 
 /**
  * 把任意值转成**可以安全 JSON.stringify 的普通结构**。
@@ -517,6 +502,13 @@ export function apply(ctx, config = {}) {
       command: typeof command === 'string' ? command : null,
       reason: typeof req?.reason === 'string' ? req.reason : null,
       timeoutMs: approvalTimeoutMs,
+      // 2026-11-25 用户要求：审批区分高危/低危（**只做展示**，不同等级不同颜色）。
+      // ⚠️ 只是给卡片看的附加信息：**不参与**任何决策（放行/拒绝/超时交棒都不看它）。
+      risk: classifyApproval({
+        toolName: toolName ?? (typeof req?.toolName === 'string' ? req.toolName : null),
+        command: typeof command === 'string' ? command : null,
+        reason: typeof req?.reason === 'string' ? req.reason : null,
+      }),
     }
     warn(`[审批] 交给桌宠决定：${frame.toolName ?? '(未知工具)'}（${approvalTimeoutMs}ms 后超时交棒给 GUI）`)
     publish(frame)
@@ -765,6 +757,8 @@ export function apply(ctx, config = {}) {
           ctx.webServer.register({
             kind: 'exact',
             path,
+            // 0.3.0 默认 required；桌宠没有浏览器 Cookie，必须让 loopback 过（见 loopbackAuth）
+            auth: loopbackAuth,
             handler: async (req, res) => {
               if (req.method === 'OPTIONS') {
                 res.writeHead(204, CORS)
@@ -807,9 +801,6 @@ export function apply(ctx, config = {}) {
         subscribers: connections.size,
         pendingApprovals: pendingApprovalCount(state),
         state: state.current,
-        // 派活用的 UserMessage 工厂来源：config / module:<路径> / builtin（内置等价实现）
-        messageFactory: factorySource,
-        messageFactoryAttempts: factoryAttempts,
         // 生效后的配置**回声**（已应用默认值）。
         //
         // 为什么必须有：`approval.viaPet` 这类开关只改变插件内部行为，**没有任何端点
@@ -927,44 +918,19 @@ export function apply(ctx, config = {}) {
     `xilian-pet: GET ${pathPrefix}/events (SSE)`,
   )
 
-  // ── 3. 反向操控 ────────────────────────────────────────────────────
-  /**
-   * 解析派活/打断的目标 agent。**两级，缺一不可**：
-   *
-   *  1. `ctx.agents.get(id)` —— **只找"活着的" agent**。
-   *     注册表实现是 `get(id) { return this.store.get(id)?.agent }`，
-   *     而 store 里只放 **entered**（活着）的条目，被 detach 就删掉。
-   *     所以**会话不活跃时这里必然返回 undefined** —— 这正是 A6 第三、四次真机失败的原因：
-   *     我们手上那个 sessionId 完全正确（`/state` 里就是它），但那一刻没有活着的 agent。
-   *
-   *  2. `ctx.sessionController.agents.resolveAgent(id)` —— **解析"或恢复"** 会话的 agent。
-   *     官方注释：`Owns every operation that may create, resume, or configure a Web Agent`、
-   *     `Resolve or resume one ordinary Session, deduplicating concurrent resumes`。
-   *     返回 `{ agent }` 或 `{ error }`。
-   *     **这也是 GUI 提交消息走的同一条路** —— 宿主把 typert 的 'agent' lookup 换成了它
-   *     （`lookups.configure('agent', … resolveAgent …)`，见 sessionController 的构造函数）。
-   *     所以"派活给一个不活跃的会话"本来就该走这里，而不是 `agents.get()`。
-   *
-   * 另外渲染端可能根本没给 id，所以候选里始终带上 `primarySessionId(state)`。
-   *
-   * ⚠️ 但**只靠自己观测到的事件是不够的**（A6 第五次真机失败）：
-   * 插件"知道有哪些会话"完全来自它观测到的事件，而 **DSH 刚重启时它一个会话都还没观测到** ——
-   * 那个空窗期里候选为空，直接 503 `no-session-known`（用户在重启后立刻点了派活）。
-   * 所以再兜一层**直接问宿主**：`ctx.sessions.list()`（官方注释 "All live sessions,
-   * in creation order"）与 `ctx.agents.list()`（活着的 agent = 正在干活的会话，优先）。
-   */
+  // ── 3. 宿主会话列表（供 /debug/agents 诊断端点使用）────────────────────
+  // ⚠️ 派活（POST /prompt）与打断（POST /interrupt）已按用户要求整体移除：
+  //    右键菜单转为多 Agent 观测与状态看板，不再提供派活输入与打断按钮。
   function hostSessionIds() {
     const ids = []
     const push = (id) => {
       if (typeof id === 'string' && id !== '' && id !== 'unknown' && !ids.includes(id)) ids.push(id)
     }
-    // ① 活着的 agent —— 正在干活的会话，最可能就是你要派活的那个
     try {
       for (const agent of ctx.agents?.list?.() ?? []) push(agent?.id ?? agent?.session?.id)
     } catch {
       /* 服务不可用就算了，继续用下面的 */
     }
-    // ② 宿主的活会话清单（创建顺序）→ 最近创建的排在前面
     try {
       const sessions = ctx.sessions?.list?.() ?? []
       for (const s of [...sessions].reverse()) push(s?.id)
@@ -973,209 +939,6 @@ export function apply(ctx, config = {}) {
     }
     return ids
   }
-
-  async function resolveAgentTarget(sessionId) {
-    const known = Object.values(state.sessions).map((s) => s.sessionId)
-    const requested = sessionId ?? null
-    // 候选顺序：渲染端给的 → 插件观测到的主会话 → 宿主知道的会话（兜盲区）
-    const candidates = []
-    const push = (c) => {
-      if (typeof c === 'string' && c !== '' && c !== 'unknown' && !candidates.includes(c) && candidates.length < 5) {
-        candidates.push(c)
-      }
-    }
-    push(sessionId)
-    push(primarySessionId(state))
-    for (const id of hostSessionIds()) push(id)
-
-    if (candidates.length === 0) {
-      return { agent: undefined, requested, tried: [], knownSessions: known, reason: 'no-session-known' }
-    }
-
-    // ① 活着的 agent（快路径，无副作用）
-    for (const id of candidates) {
-      let live
-      try {
-        live = ctx.agents?.get?.(id)
-      } catch {
-        continue
-      }
-      if (live !== undefined) {
-        return { agent: live, sessionId: id, requested, via: 'live', fallbackUsed: id !== sessionId }
-      }
-    }
-
-    // ② 请 sessionController 解析/恢复（不活跃的会话靠这一步拉起来）
-    const resume = ctx.sessionController?.agents?.resolveAgent
-    const errors = []
-    if (typeof resume === 'function') {
-      for (const id of candidates) {
-        try {
-          const found = await resume.call(ctx.sessionController.agents, id)
-          if (found !== null && typeof found === 'object' && found.agent !== undefined) {
-            return { agent: found.agent, sessionId: id, requested, via: 'resume', fallbackUsed: id !== sessionId }
-          }
-          errors.push(`${id} → ${found?.error?.message ?? 'resolveAgent 未返回 agent'}`)
-        } catch (error) {
-          errors.push(`${id} → ${error?.message ?? error}`)
-        }
-      }
-    } else {
-      errors.push('ctx.sessionController.agents.resolveAgent 不可用')
-    }
-    return {
-      agent: undefined,
-      requested,
-      tried: candidates,
-      knownSessions: known,
-      hostSessions: hostSessionIds(),
-      resolveErrors: errors,
-      reason: 'not-resolvable',
-    }
-  }
-
-  /**
-   * UserMessage 工厂。
-   *
-   * 关键：`agent.followup(message: UserMessage)` 收的是**消息对象**，不是字符串。
-   * 官方真实调用点（从 asar 抄的）：
-   *     const message = createUserMessage({ content, source: { kind: 'user' } })
-   *     this.agent.followup(message)
-   *
-   * 取值顺序：
-   *   1. `config.createUserMessage` —— **测试注入点**（YAML 里给不了函数，但自测直接调 apply 可以）
-   *   2. 官方工厂：裸包名 `@deepseek-ai/dsh-llm` → 宿主 `app.asar` 内的绝对路径
-   *
-   * ⚠️ 这里踩过一个真坑（A6「双击派活」报 503 `no-message-factory`）：
-   * 插件是**从仓库目录按路径挂载**的，而 `@deepseek-ai/dsh-llm` 只存在于**宿主自己的应用包内**
-   * （`app.asar/dsh/node_modules/@deepseek-ai/dsh-llm`）。所以从插件所在目录做
-   * `import('@deepseek-ai/dsh-llm')` 必然 `ERR_MODULE_NOT_FOUND` —— 派活永远失败。
-   *
-   * 两层解法：
-   *   1. 尽力拿**官方工厂**：config 注入 → 裸包名 → 宿主应用包内绝对路径
-   *      （用 `process.resourcesPath` 定位；Electron 主进程可直接 import asar 内文件）。
-   *   2. 全都拿不到时用 **`makeUserMessage` 内置兜底** —— 它是对官方实现的逐字复刻
-   *      （等价性证据见该函数注释），**不再降级成 503**。
-   *
-   * 刻意用**动态 import + 缓存**而不是顶层静态 import：解析失败只影响这一条路径，
-   * 而不是让整个插件加载失败。
-   */
-  let userMessageFactory = typeof config.createUserMessage === 'function' ? config.createUserMessage : undefined
-  let factorySource = userMessageFactory === undefined ? null : 'config'
-  /** 各候选的失败原因，供 `/health` 诊断（整条链路只在首次 /prompt 时走一次） */
-  let factoryAttempts = []
-
-  async function loadOfficialFactory() {
-    const attempts = []
-    const candidates = ['@deepseek-ai/dsh-llm']
-    const { resourcesPath } = process
-    if (typeof resourcesPath === 'string' && resourcesPath !== '') {
-      const rel = 'dsh/node_modules/@deepseek-ai/dsh-llm/lib/index.js'
-      candidates.push(pathToFileURL(join(resourcesPath, 'app.asar', rel)).href)
-      candidates.push(pathToFileURL(join(resourcesPath, 'app.asar.unpacked', rel)).href)
-    }
-    for (const specifier of candidates) {
-      try {
-        const mod = await import(specifier)
-        if (typeof mod.createUserMessage === 'function') {
-          return { factory: mod.createUserMessage, source: `module:${specifier}`, attempts }
-        }
-        attempts.push(`${specifier} → 模块内无 createUserMessage 导出`)
-      } catch (error) {
-        attempts.push(`${specifier} → ${error?.code ?? 'ERR'} ${error?.message ?? error}`)
-      }
-    }
-    return { factory: null, source: null, attempts }
-  }
-
-  async function getUserMessageFactory() {
-    if (userMessageFactory !== undefined) return userMessageFactory
-    const { factory, source, attempts } = await loadOfficialFactory()
-    factoryAttempts = attempts
-    if (factory !== null) {
-      userMessageFactory = factory
-      factorySource = source
-      warn(`UserMessage 用官方 createUserMessage：${source}`)
-    } else {
-      // 绝不返回 503 —— 内置实现与官方等价，派活必须能用
-      userMessageFactory = makeUserMessage
-      factorySource = 'builtin'
-      warn(`拿不到官方 createUserMessage（${attempts.length} 个候选均失败），改用内置等价实现`)
-    }
-    return userMessageFactory
-  }
-
-  register(
-    'POST',
-    `${pathPrefix}/prompt`,
-    async (req, res) => {
-      const body = await readJsonBody(req)
-      const text = typeof body.text === 'string' ? body.text.trim() : ''
-      if (text === '') return sendJson(res, 400, { error: 'empty-text' })
-      const target = await resolveAgentTarget(body.sessionId)
-      if (target.agent === undefined) {
-        return sendJson(res, 503, {
-          error: 'no-agent',
-          message: `没有可派活的 agent（${target.reason}）`,
-          requestedSessionId: target.requested,
-          triedSessionIds: target.tried ?? [],
-          knownSessions: target.knownSessions ?? [],
-          resolveErrors: target.resolveErrors ?? [],
-          reason: target.reason,
-        })
-      }
-      const agent = target.agent
-      // 一定会拿到工厂：官方解析不到就用内置等价实现（见 getUserMessageFactory），不再 503
-      const createUserMessage = await getUserMessageFactory()
-      const followup = agent.followup ?? agent.steer
-      if (typeof followup !== 'function') {
-        return sendJson(res, 503, { error: 'no-followup', message: 'agent 未暴露 followup/steer' })
-      }
-      // 照抄官方调用点：content 是文本块数组，source.kind = 'user'
-      const message = createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } })
-      await followup.call(agent, message)
-      publish({ type: 'control', action: 'prompt', sessionId: target.sessionId, ok: true })
-      return sendJson(res, 200, {
-        ok: true,
-        messageId: message?.id,
-        sessionId: target.sessionId,
-        via: target.via,
-        fallbackUsed: target.fallbackUsed === true,
-      })
-    },
-    `xilian-pet: POST ${pathPrefix}/prompt`,
-  )
-
-  register(
-    'POST',
-    `${pathPrefix}/interrupt`,
-    async (req, res) => {
-      const body = await readJsonBody(req)
-      const target = await resolveAgentTarget(body.sessionId)
-      if (target.agent === undefined) {
-        return sendJson(res, 503, {
-          error: 'no-agent',
-          message: `没有可打断的 agent（${target.reason}）`,
-          requestedSessionId: target.requested,
-          triedSessionIds: target.tried ?? [],
-          knownSessions: target.knownSessions ?? [],
-          resolveErrors: target.resolveErrors ?? [],
-          reason: target.reason,
-        })
-      }
-      const agent = target.agent
-      const cancel = agent.cancel ?? agent.interrupt ?? agent.abort
-      if (typeof cancel !== 'function') {
-        return sendJson(res, 503, { error: 'no-cancel', message: 'agent 未暴露 cancel/interrupt/abort' })
-      }
-      // 官方签名：cancel(cause: AgentCancelCause, options?)；
-      // AgentCancelCause = { kind: 'user' } | { kind: 'parent' } | { kind: 'hook'; reason } | { kind: 'disposed' }
-      await cancel.call(agent, { kind: 'user' })
-      publish({ type: 'control', action: 'interrupt', sessionId: target.sessionId, ok: true })
-      return sendJson(res, 200, { ok: true, sessionId: target.sessionId, via: target.via, fallbackUsed: target.fallbackUsed === true })
-    },
-    `xilian-pet: POST ${pathPrefix}/interrupt`,
-  )
 
   /**
    * ⚠️ 2026-10-05：**`POST /read`（标记已读）已随"未读功能整体移除"一起删掉**。

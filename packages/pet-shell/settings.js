@@ -46,6 +46,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
     bubble: true, // 气泡提示
     approvalViaPet: true, // 审批由桌宠同意（⚠️ 改它要重启 DSH，见设置窗提示）
     blush: true, // 腮红（false = 完全不显示腮红：模型自带那层也藏掉）
+    autostart: false, // 开机自动启动（写 HKCU Run + wscript 隐藏拉起，见 autostart.js）
   }),
 })
 
@@ -77,7 +78,7 @@ export function defaultSettings() {
  * 任何输入都不抛错：`null` / 数组 / 字符串 / 半个对象 / NaN 全部按"缺失"处理。
  *
  * @param {unknown} raw 从 settings.json 读出来的东西（可能已是坏文件）
- * @returns {{version:number, appearance:{scale:number,opacity:number,mirror:boolean,autoFace:boolean}, behavior:{clickInteraction:boolean,bubble:boolean,approvalViaPet:boolean}}}
+ * @returns {{version:number, appearance:{scale:number,opacity:number,mirror:boolean,autoFace:boolean}, behavior:{clickInteraction:boolean,bubble:boolean,approvalViaPet:boolean,blush:boolean,autostart:boolean}}}
  */
 export function normalizeSettings(raw) {
   const out = defaultSettings()
@@ -97,6 +98,7 @@ export function normalizeSettings(raw) {
     out.behavior.bubble = boolOr(beh.bubble, out.behavior.bubble)
     out.behavior.approvalViaPet = boolOr(beh.approvalViaPet, out.behavior.approvalViaPet)
     out.behavior.blush = boolOr(beh.blush, out.behavior.blush)
+    out.behavior.autostart = boolOr(beh.autostart, out.behavior.autostart)
   }
 
   return out
@@ -125,6 +127,7 @@ export function serializeSettings(settings) {
           bubble: s.behavior.bubble,
           approvalViaPet: s.behavior.approvalViaPet,
           blush: s.behavior.blush,
+          autostart: s.behavior.autostart,
         },
       },
       null,

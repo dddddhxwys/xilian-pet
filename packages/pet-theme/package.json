@@ -1,0 +1,49 @@
+{
+  "name": "@local/xilian-pet-theme",
+  "version": "0.4.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "description": "昔涟 DSH 伴生主题：亮色「忆晶珍珠」+ 暗色「δ-me13 渊蓝观测站」，含《如我所书》动态开场与双模转场",
+  "meta": {
+    "title": "昔涟主题（如我所书 / δ-me13）",
+    "description": "亮色为《如我所书》忆晶珍珠 + 3D 翻书樱吹雪转场；暗色为护眼黑曜石 + 钢蓝 δ-me13 观测站 + 双波次蓝光矩阵扫描转场。"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./tokens": "./tokens.js",
+    "./theme-css": "./theme-css.js",
+    "./runtime": "./runtime.js",
+    "./package.json": "./package.json",
+    "./assets/*": "./assets/*"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "tokens.js",
+    "theme-css.js",
+    "runtime.js",
+    "splash.js",
+    "splash-engine.js",
+    "splash-dark-engine.js",
+    "splash-worker.js",
+    "cordis.patch.yml",
+    "assets/*.png",
+    "assets/*.webp"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-theme"
+      ],
+      "platform": "web"
+    }
+  }
+}

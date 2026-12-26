@@ -27,9 +27,11 @@ tools/_crawl-*.mjs
 /.release/
 /dist-release/
 
-# 安装脚本运行时产生的日志（tools/setup.mjs / 安装.cmd 每次运行都会重写）
+# 安装脚本运行时产生的日志（tools/setup.mjs / 安装.cmd / 安装主题.cmd 每次运行都会重写）
 /setup-log.txt
 /install-log.txt
+/setup-theme-log.txt
+/install-theme-log.txt
 
 # 编辑器/系统
 .vscode/
@@ -71,3 +73,12 @@ desktop.ini
 docs/screenshots/*
 !docs/screenshots/phase0-smoke.png
 !docs/screenshots/phase0-live.png
+
+# 本地语音实验、TTS 实验插件、启动动画开发原图（均不入库、不随发行包分发）
+/audio/
+/plugins/
+/startup-animation/
+/videos/
+docs/GPT-SoVITS接入诊断-2026-11-29.md
+docs/TTS插件调研报告-2026-11-29.md
+docs/机械音重训方案-2026-11-29.md

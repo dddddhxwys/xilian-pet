@@ -11,6 +11,10 @@
           正好把"通过桌宠审批就是为了方便"这个初衷抵消掉（用户指出）
       所以：**审批自己弹出来**，就在她旁边，点完即消失。
       弹出时用 showInactive()，不抢你正在打字的窗口的焦点。
+
+      风险评估（2026-11-25）：卡片顶部有一枚**等级徽章**（高危/中危/低危/未知），
+      颜色写在 approval.css 的 `#card[data-level=…]` 里。**只做展示**：
+      放行/拒绝/超时交棒的决策逻辑完全不看它。
     -->
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'" />
     <title>昔涟 · 审批</title>
@@ -21,9 +25,11 @@
       <div class="head">
         <span class="dot"></span>
         <span id="title">agent 想执行一个操作</span>
+        <span id="riskBadge" hidden></span>
       </div>
       <pre id="command"></pre>
       <div id="reason"></div>
+      <div id="riskWhy" hidden></div>
       <div class="actions">
         <button type="button" id="allow">允许</button>
         <button type="button" id="deny">拒绝</button>

@@ -39,7 +39,7 @@ if (wantsCheck) {
   const consistent = all.every((v) => typeof v === 'string' && v === current.source)
   console.log('')
   if (consistent) {
-    console.log(`✅ 三处一致：v${current.source}`)
+    console.log(`✅ ${all.length} 处一致：v${current.source}`)
     process.exit(0)
   }
   console.log('❌ 版本号不一致 —— 跑 `node tools/bump-version.mjs <版本>` 一次写齐')
@@ -70,5 +70,5 @@ for (const rel of [VERSION_SOURCE, ...VERSION_MIRRORS]) {
   writeFileSync(file, replaced, 'utf8')
   console.log(`  ✅ ${rel}`)
 }
-console.log(`\n✅ 三处都写成 v${next}`)
+console.log(`\n✅ ${VERSION_MIRRORS.length + 1} 处都写成 v${next}`)
 console.log('   提醒：插件卡片显示的版本要**重启 DSH** 才会刷新。')

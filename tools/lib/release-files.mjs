@@ -34,6 +34,10 @@ export const EXCLUDED_SEGMENTS = new Set([
   'dist', // 已放弃的素材导出包（43 MB）
   'chajian', // 上一轮的开发笔记 + profile 备份（对使用者是噪音）
   'screenshots', // 开发自检截图
+  'audio', // 本地语音实验数据（不入库、不进发行包）
+  'plugins', // 本地实验插件（如 dsh-gsv-tts，不入库、不进发行包）
+  'startup-animation', // 开书动画独立预览页与高分辨率原图（不入库、不进发行包）
+  'videos', // 本地视频目录（不入库、不进发行包）
   'live2d', // 第三方模型（assets/live2d/**）：默认不收，--with-model 才收（见上面的显式加回）
   // 构建产物（由 tools/prepare-renderer-vendor.mjs 生成）—— 但**发行必需**，下面显式加回。
   // 这条排除规则让"显式加回"成为真正的防护而不是摆设：没有它，
@@ -52,9 +56,45 @@ export const EXCLUDED_FILE_PATTERNS = [
   // 发行清单**不进发行包**：它是"线上最新是哪一版"的比对基准，给用户一份副本只会造成困惑
   // （用户手里那份的 latest 是打包那一刻的值）。检查更新永远走网络拿清单。
   /^versions\.json$/i,
-  // 安装脚本自己产生的日志（不该跟着发行包走；它们由 setup.mjs / 安装.cmd 每次运行时重写）
-  /^(setup|install)-log\.txt$/i,
+  // 安装脚本自己产生的日志（不该跟着发行包走；它们由 setup.mjs / setup-theme.mjs 每次运行时重写）
+  /^(setup|install)(-theme)?-log\.txt$/i,
+  // 本地 TTS 实验文档（不入库、不进发行包）
+  /^docs\/(GPT-SoVITS接入诊断|TTS插件调研报告|机械音重训方案)-2026-11-29\.md$/i,
 ]
+
+/** 伴生主题必需文件（主包与独立主题包共用） */
+export const THEME_REQUIRED_FILES = [
+  'packages/pet-theme/package.json',
+  'packages/pet-theme/index.js',
+  'packages/pet-theme/client.js',
+  'packages/pet-theme/tokens.js',
+  'packages/pet-theme/theme-css.js',
+  'packages/pet-theme/runtime.js',
+  'packages/pet-theme/splash.js',
+  'packages/pet-theme/splash-engine.js',
+  'packages/pet-theme/splash-dark-engine.js',
+  'packages/pet-theme/splash-worker.js',
+  'packages/pet-theme/cordis.patch.yml',
+  'packages/pet-theme/assets/cover-base.png',
+  'packages/pet-theme/assets/sun-flames.png',
+  'packages/pet-theme/assets/big-crescent.png',
+  'packages/pet-theme/assets/small-crescent.png',
+  'packages/pet-theme/assets/star6.png',
+  'packages/pet-theme/assets/letter-portrait.webp',
+]
+
+/** 独立伴生主题包（--theme-only）的全部文件白名单：轻巧、零 Electron、不混入桌宠 */
+export const THEME_ONLY_FILES = [
+  'LICENSE',
+  'NOTICE.md',
+  '安装主题.cmd',
+  'tools/find-node.cmd',
+  'tools/setup-theme.mjs',
+  'tools/lib/patch-edit.mjs',
+  'tools/lib/update-check.mjs',
+  ...THEME_REQUIRED_FILES,
+]
+const THEME_ONLY_SET = new Set(THEME_ONLY_FILES)
 
 /** vendor 里的必需文件（少一个 Live2D 就加载不了） */
 export const VENDOR_FILES = [
@@ -72,6 +112,7 @@ export const VENDOR_FILES = [
  */
 export function shouldInclude(rel, options = {}) {
   const normalized = rel.replace(/\\/g, '/')
+  if (options.themeOnly) return THEME_ONLY_SET.has(normalized)
   const segments = normalized.split('/')
 
   // ── 显式加回来的三样 ──
@@ -93,6 +134,7 @@ export function shouldInclude(rel, options = {}) {
 
 /** 发行包里必须存在的东西（打包后自检用） */
 export function requiredInRelease(options = {}) {
+  if (options.themeOnly) return [...THEME_ONLY_FILES]
   return [
     // ⚠️ 这两个**不是"顺手带上"，是硬要求**：
     //   · LICENSE    —— MIT 本身要求随分发保留版权声明；也是"代码随便用"的依据
@@ -102,11 +144,14 @@ export function requiredInRelease(options = {}) {
     'LICENSE',
     'NOTICE.md',
     '安装.cmd',
+    '安装主题.cmd',
     'start-pet.cmd',
     '检查更新.cmd',
-    // ⚠️ 三个 .cmd 全靠它找 Node —— 漏了它，包里三个入口全部跑不起来
+    // ⚠️ 四个 .cmd 全靠它找 Node —— 漏了它，包里入口全部跑不起来
     'tools/find-node.cmd',
+    'tools/setup-theme.mjs',
     'package.json',
+    ...THEME_REQUIRED_FILES,
     'packages/pet-plugin/package.json',
     'packages/pet-plugin/index.js',
     // 审批开关来源解析（插件 import 它；漏了就是插件启动直接失败）
@@ -120,15 +165,18 @@ export function requiredInRelease(options = {}) {
     'packages/pet-shell/window-placement.js',
     'packages/pet-shell/tray.png',
     'packages/pet-shell/tray.ico',
+    'packages/pet-shell/tray-dnd.png',
+    'packages/pet-shell/tray-dnd.ico',
     'packages/pet-shell/renderer/tokens.css',
     'packages/pet-shell/renderer/mirror-math.js',
     // 峰谷胶囊：menu.js（模块）import 这两个 —— 漏了就是面板头部静默变空
     'packages/pet-shell/renderer/peak-time.js',
     'packages/pet-shell/renderer/holidays.js',
-    // 桌面快捷方式的启动图标 + 生成脚本（安装器第 ⑦ 步；漏了就是"装完没有桌面图标"）
+    // 桌面快捷方式的启动图标 + 生成脚本 + 静默启动器（安装器第 ⑦ 步；漏了就是"装完没有桌面图标"或弹窗）
     'packages/pet-shell/launcher-icon.ico',
     'tools/make-desktop-shortcut.ps1',
     'tools/lib/desktop-shortcut.mjs',
+    'tools/start-pet.vbs',
     // 工作时气泡：文案模块 + 羽毛笔素材（index.html / pet.css 直接引用，漏了气泡就空/掉图标）
     'packages/pet-shell/renderer/bubble-lines.js',
     'packages/pet-shell/renderer/assets/bubble-quill.png',
@@ -199,6 +247,36 @@ export function shouldDescend(rel, options = {}) {
  */
 export function collectReleaseFiles(root, options = {}) {
   const readdir = options.readdir ?? readdirSync
+  if (options.themeOnly) {
+    // 独立主题包走白名单过滤，仍然通过目录遍历确认真实存在（方便测试注入 fake readdir）
+    const all = []
+    const walkTheme = (dir, prefix) => {
+      let entries
+      try {
+        entries = readdir(dir, { withFileTypes: true })
+      } catch {
+        return
+      }
+      for (const entry of entries) {
+        const rel = prefix ? `${prefix}/${entry.name}` : entry.name
+        if (entry.isDirectory()) {
+          if (
+            rel === 'tools' ||
+            rel === 'tools/lib' ||
+            rel === 'packages' ||
+            rel === 'packages/pet-theme' ||
+            rel === 'packages/pet-theme/assets'
+          ) {
+            walkTheme(join(root, ...rel.split('/')), rel)
+          }
+        } else if (THEME_ONLY_SET.has(rel)) {
+          all.push(rel)
+        }
+      }
+    }
+    walkTheme(root, '')
+    return all
+  }
   const out = []
   const walkDir = (dir, prefix) => {
     let entries
@@ -231,8 +309,12 @@ export function collectReleaseFiles(root, options = {}) {
 /** 版本号的**唯一来源**：仓库根的 package.json */
 export const VERSION_SOURCE = 'package.json'
 
-/** 必须与它保持一致的镜像（插件卡片会显示插件版本，所以必须同步） */
-export const VERSION_MIRRORS = ['packages/pet-plugin/package.json', 'packages/pet-shell/package.json']
+/** 必须与它保持一致的镜像（插件卡片与主题卡片会显示版本，所以必须同步） */
+export const VERSION_MIRRORS = [
+  'packages/pet-plugin/package.json',
+  'packages/pet-shell/package.json',
+  'packages/pet-theme/package.json',
+]
 
 /** 各处版本号；读不到就是 null（调用方当失败处理，别静默用默认值） */
 export function readVersions(root) {
@@ -256,6 +338,7 @@ export function readVersions(root) {
  *    `node`（只有便携 Node）≠ `allinone`（Node + Electron）。
  */
 export function releaseVariant(options = {}) {
+  if (options.themeOnly) return 'theme'
   const base = options.withElectron
     ? options.withNode
       ? 'allinone'
@@ -268,6 +351,7 @@ export function releaseVariant(options = {}) {
 
 /** 形态的中文说明 —— 写进包内的 VERSION.txt，也用于控制台 */
 export function describeVariant(options = {}) {
+  if (options.themeOnly) return '仅伴生主题（忆晶珍珠 / δ-me13；不含桌宠、模型与 Electron）'
   return [
     options.withNode ? '内置便携 Node' : '不含 Node（用 DSH 自带的）',
     options.withElectron ? '内置 Electron' : '不含 Electron（首次运行自动下载约 100 MB）',
@@ -281,10 +365,13 @@ export function releaseTimestamp(date = new Date()) {
   return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}`
 }
 
-/** 发行包文件名：`xilian-pet-v<版本>-<形态>-<时间戳>.zip` */
+/** 发行包文件名：桌宠 `xilian-pet-v<版本>-<形态>-<时间戳>.zip`；独立主题 `xilian-theme-v<版本>-<时间戳>.zip` */
 export function releaseZipName({ version, ...options } = {}, date = new Date()) {
   if (typeof version !== 'string' || version.trim() === '') {
     throw new Error('releaseZipName: 需要 version（来自 package.json）')
+  }
+  if (options.themeOnly) {
+    return `xilian-theme-v${version.trim()}-${releaseTimestamp(date)}.zip`
   }
   return `xilian-pet-v${version.trim()}-${releaseVariant(options)}-${releaseTimestamp(date)}.zip`
 }
@@ -295,17 +382,21 @@ export function formatSha256Sidecar(hash, filename) {
   return `${hash}  ${filename}\n`
 }
 
-/** 三种形态的名字（给"按形态清理旧包"用） */
-export const RELEASE_FLAVORS = ['slim-model', 'full-model', 'allinone-model']
+/** 四种形态的名字（给"按形态清理旧包"用） */
+export const RELEASE_FLAVORS = ['slim-model', 'full-model', 'allinone-model', 'theme']
 
 /**
- * 认一个**我们自己的发行产物**：`xilian-pet-v<版本>-<形态>-<时间戳>.zip` 及其 `.sha256`。
+ * 认一个**我们自己的发行产物**：
+ *   · 桌宠：`xilian-pet-v<版本>-<形态>-<时间戳>.zip(.sha256)`
+ *   · 独立主题：`xilian-theme-v<版本>-<时间戳>.zip(.sha256)`
  * @returns `{ flavor, stamp }`；不是我们的产物返回 null
  */
 export function parseReleaseArtifact(name) {
   if (typeof name !== 'string') return null
-  const m = /^xilian-pet-.+-(slim-model|full-model|allinone-model)-(\d{8}-\d{4})\.zip(\.sha256)?$/.exec(name)
-  return m === null ? null : { flavor: m[1], stamp: m[2] }
+  const pet = /^xilian-pet-.+-(slim-model|full-model|allinone-model)-(\d{8}-\d{4})\.zip(\.sha256)?$/.exec(name)
+  if (pet !== null) return { flavor: pet[1], stamp: pet[2] }
+  const theme = /^xilian-theme-v.+-(\d{8}-\d{4})\.zip(\.sha256)?$/.exec(name)
+  return theme === null ? null : { flavor: 'theme', stamp: theme[1] }
 }
 
 /**
@@ -406,7 +497,7 @@ export function releaseInfoText({ version, options = {}, builtAt = new Date(), c
     `${builtAt.getFullYear()}-${pad(builtAt.getMonth() + 1)}-${pad(builtAt.getDate())} ` +
     `${pad(builtAt.getHours())}:${pad(builtAt.getMinutes())}:${pad(builtAt.getSeconds())}`
   return [
-    '昔涟桌宠 xilian pet',
+    options.themeOnly ? '昔涟伴生主题 xilian-theme' : '昔涟桌宠 xilian pet',
     '========================================',
     `版本      : v${version}`,
     `形态      : ${releaseVariant(options)} —— ${describeVariant(options)}`,
@@ -418,7 +509,9 @@ export function releaseInfoText({ version, options = {}, builtAt = new Date(), c
     '   严格限于个人、非商业用途：不收费、不销售、不含广告或赞助。',
     '   角色与素材的权利归各自所有者；署名与使用范围见随包的 NOTICE.md（请勿删除）。',
     '',
-    '怎么用：解压后双击 安装.cmd —— 它会打印版本并检查环境。',
+    options.themeOnly
+      ? '怎么用：解压后双击 安装主题.cmd → 重启 DSH（或刷新 DSH 页面）。'
+      : '怎么用：解压后双击 安装.cmd —— 它会打印版本并检查环境。',
     '',
   ].join('\n')
 }

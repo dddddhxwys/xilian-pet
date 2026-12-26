@@ -1,11 +1,6 @@
-/* 独立菜单小窗 = 桌宠的操作面板。
-   窗口尺寸由 main.js 的 MENU_WIDTH/MENU_HEIGHT 定死（resizable:false），
-   所以这里 100% 铺满、不设自身尺寸，免得两边对不上。
-
-   阶段 3 换皮：珍珠白 + 星星暗纹 + 字号三档（token 全在 tokens.css）。
-   高度预算（固定 320）：padding 16 + 头部 24 + 标签 20 + 目标 30 + 列表(展开 76)
-     + 两条分隔线 13 + 输入框(flex, min 40) + 按钮 36 + 状态 20 ≈ 279
-   —— 折叠/展开的差由 #input 的 flex 吸收；实测两态都不溢出（见报告 §5.2）。 */
+/* 独立菜单小窗 v2 = 多 Agent 状态看板（去掉派活与打断，高度随内容弹性自适应）。
+   ⚠️ body { padding: 32px } 必须和 main.js 的 CARD_SHADOW_PAD = 32 一致，
+      确保卡片粉调阴影有淡出空间，圆角外不裁出半透明直角。 */
 
 * {
   margin: 0;
@@ -22,8 +17,6 @@ body {
   font-family: "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
 }
 
-/* 窗口比卡片大一圈，给卡片阴影留出淡出空间
-   （值必须和 main.js 的 CARD_SHADOW_PAD 一致，否则圆角外会被窗口裁出"半透明直角"）。 */
 body {
   padding: 32px;
 }
@@ -33,8 +26,8 @@ body {
   display: flex;
   flex-direction: column;
   width: 100%;
-  height: 100%;
-  padding: 8px 10px;
+  max-height: 100%;
+  padding: 10px 12px 10px;
   border-radius: var(--xl-radius-card);
   background: var(--xl-grad-card);
   border: 1px solid var(--xl-line);
@@ -45,13 +38,10 @@ body {
   animation: menuIn 110ms ease-out;
 }
 
-/* 卡面装饰点（星点暗纹）已按用户要求删除（2026-10-12）：
-   原来这里是一层 `--xl-stars` 的淡星点，但在右上角会露出一颗像"黑点"的小圆点。 */
-
 @keyframes menuIn {
   from {
     opacity: 0;
-    transform: scale(0.97);
+    transform: scale(0.98);
   }
   to {
     opacity: 1;
@@ -59,17 +49,16 @@ body {
   }
 }
 
-/* ── 头部：头像 + 名字 + ⚙ ────────────────────────────────────── */
-.hd {
-  position: relative;
+/* ── 1. 头部：头像 + 昔涟 + 全局状态胶囊 + 勿扰 + 设置 ─────────── */
+.m-hd {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   flex: none;
-  height: 24px;
+  padding-bottom: 8px;
 }
 
-.avatar {
+.m-avatar {
   width: 24px;
   height: 24px;
   flex: none;
@@ -81,342 +70,475 @@ body {
   box-shadow: 0 2px 6px rgba(232, 137, 166, 0.28);
 }
 
-.hd b {
-  font-size: var(--xl-fs-title);
-  letter-spacing: 0.4px;
-  color: var(--xl-text);
+.m-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
 }
 
-/* 右上角 ⚙（面板里只放这一个设置入口） */
-.gear {
-  margin-left: auto;
-  width: 22px;
-  height: 22px;
+.m-name {
+  font-size: var(--xl-fs-title);
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  color: var(--xl-text);
+  flex: none;
+}
+
+.m-global-pill {
+  font-size: var(--xl-fs-label);
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: var(--xl-radius-pill);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.m-global-pill[data-tone="urgent"] {
+  background: #fdf6e4;
+  color: #9e721b;
+}
+.m-global-pill[data-tone="running"] {
+  background: var(--xl-accent-bg);
+  color: var(--xl-accent-strong);
+}
+.m-global-pill[data-tone="done"] {
+  background: #ebf7f2;
+  color: #468f73;
+}
+.m-global-pill[data-tone="warn"] {
+  background: #fdecef;
+  color: #c85563;
+}
+.m-global-pill[data-tone="idle"] {
+  background: #f7f2f5;
+  color: var(--xl-text-3);
+}
+
+.m-icon-btn {
+  width: 23px;
+  height: 23px;
   flex: none;
   border: 1px solid var(--xl-line);
   border-radius: 7px;
   background: var(--xl-white);
   color: var(--xl-text-2);
-  font-size: 12px;
+  font-size: 11.5px;
   line-height: 1;
+  display: grid;
+  place-items: center;
   cursor: pointer;
   box-shadow: var(--xl-shadow-soft);
 }
-.gear:hover {
+.m-icon-btn:hover {
   color: var(--xl-accent);
   border-color: var(--xl-accent-line);
 }
 
-/* ── 峰谷胶囊（2026-11-07）：判断此刻是 DeepSeek 的峰价还是空闲价 ────────────
-   塞在头部行里（19px 高，头部是 24px），所以**卡片高度不用改** —— 这是选这个方案的
-   唯一理由：面板高度 320 是 main.js 定死的，展开会话列表时只剩 9px 余量，
-   单独一行峰谷块要 +34px 才放得下（实测会裁 2px，见 docs 里的验证记录）。
-   配色语义：空闲 = 桌宠的绿（和"已连接"同色）；高峰 = 星光金（和审批态同一个"注意"）。
-   不用红色：峰价只是贵一倍，不是报错，红色会让面板看着像出了错。 */
-.peakpill {
+/* ── 2. Agent 连通胶囊栏 ────────────────────────────────────────── */
+.m-sources {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--xl-line);
   flex: none;
-  height: 19px;
-  margin-left: auto;
-  padding: 0 7px;
-  max-width: 158px;
-  border: 1px solid var(--xl-line-2);
-  border-radius: var(--xl-radius-pill);
-  background: var(--xl-white);
-  font-size: var(--xl-fs-label);
-  line-height: 1;
-  color: var(--xl-text-3);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  box-shadow: var(--xl-shadow-soft);
 }
-.peakpill i {
-  flex: none;
-  width: 5px;
-  height: 5px;
+
+.src-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 21px;
+  padding: 0 8px;
+  border-radius: var(--xl-radius-pill);
+  border: 1px solid var(--xl-line-2);
+  background: var(--xl-white);
+  color: var(--xl-text-2);
+  font-size: var(--xl-fs-small);
+  cursor: pointer;
+}
+.src-chip:hover {
+  border-color: var(--xl-accent-line);
+  color: var(--xl-text);
+}
+.src-chip.selected {
+  background: var(--xl-accent-bg);
+  border-color: var(--xl-accent-line);
+  color: var(--xl-accent-strong);
+  font-weight: 600;
+}
+.src-chip.offline {
+  opacity: 0.62;
+  border-style: dashed;
+}
+
+.src-dot {
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
+  flex: none;
+}
+.src-dot.running {
+  background: var(--xl-accent);
+  box-shadow: 0 0 0 2px var(--xl-accent-bg);
+}
+.src-dot.urgent {
+  background: var(--xl-gold);
+  box-shadow: 0 0 0 2px #fdf6e4;
+}
+.src-dot.online {
   background: #5ba98b;
 }
-/* 文案再长也不许把 ⚙ 顶出卡片：超了就用省略号（挤到极限时） */
-.peakpill #peakText {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.src-dot.reconnecting,
+.src-dot.error {
+  background: #d96b78;
 }
-.peakpill[data-peak="on"] {
-  border-color: rgba(217, 180, 94, 0.42);
-  color: #a97a22;
-}
-.peakpill[data-peak="on"] i {
-  background: var(--xl-gold);
-}
-/* 胶囊抢了 margin-left:auto 之后，⚙ 别再自己往右顶一遍（两者之间留头部 gap 的 7px） */
-.peakpill + .gear {
-  margin-left: 0;
+.src-dot.offline {
+  background: transparent;
+  border: 1.5px solid var(--xl-text-4);
 }
 
-.section-label {
-  position: relative;
-  flex: none;
-  padding: 6px 2px 4px;
-  font-size: var(--xl-fs-label);
-  letter-spacing: 1.4px;
+.src-count {
+  font-size: 10px;
   color: var(--xl-text-3);
+  font-variant-numeric: tabular-nums;
 }
 
-/* ── 会话选择（可折叠）─────────────────────────────────────────
-   折叠态只占一行：当前目标 + 箭头；点开才出列表（用户要求折叠起来）。 */
-.target {
-  position: relative;
-  flex: none;
+/* ── 3. 主画布 ──────────────────────────────────────────────────── */
+.m-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 0 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.m-body::-webkit-scrollbar {
+  width: 4px;
+}
+.m-body::-webkit-scrollbar-thumb {
+  background: var(--xl-line-2);
+  border-radius: 999px;
+}
+
+.sec-label {
+  font-size: var(--xl-fs-label);
+  font-weight: 600;
+  color: var(--xl-text-3);
   display: flex;
   align-items: center;
-  gap: 7px;
-  width: 100%;
-  height: 30px;
-  padding: 0 9px;
-  border: 1px solid var(--xl-accent-line);
-  border-radius: var(--xl-radius-row);
-  background: var(--xl-grad-target);
-  color: var(--xl-text-strong);
-  font: inherit;
-  font-size: var(--xl-fs-body);
-  text-align: left;
-  cursor: pointer;
-  box-shadow: 0 1px 4px rgba(232, 137, 166, 0.12);
+  justify-content: space-between;
+  padding: 0 2px;
 }
-.target:hover {
-  border-color: var(--xl-accent);
+
+/* 来源短徽章 */
+.agent-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 5px;
+  flex: none;
+  background: #eef4fc;
+  color: #5384cc;
 }
-.target .title {
+.agent-badge.agy {
+  background: #f3ecfc;
+  color: var(--xl-violet);
+}
+.agent-badge.codex {
+  background: #ebf7f2;
+  color: #468f73;
+}
+
+/* A. 需要你处理（审批 / 提问） */
+.urgent-card {
+  padding: 8px 9px;
+  border-radius: 11px;
+  background: linear-gradient(135deg, #fffaf0 0%, #fff4f7 100%);
+  border: 1px solid rgba(217, 180, 94, 0.36);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.urgent-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.urgent-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--xl-text);
   flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-weight: 700;
 }
-.target .chevron {
-  flex: none;
+.urgent-tag {
   font-size: 10px;
-  color: var(--xl-violet);
-  transition: transform 120ms ease-out;
+  font-weight: 600;
+  color: #9e721b;
+  flex: none;
 }
-.target[aria-expanded="true"] .chevron {
-  transform: rotate(180deg);
+.urgent-detail {
+  font-size: 11px;
+  color: var(--xl-text-2);
+  line-height: 1.4;
+  background: var(--xl-white);
+  border: 1px solid var(--xl-line);
+  border-radius: 7px;
+  padding: 4px 7px;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.urgent-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.btn-xs {
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 7px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  border: 1px solid var(--xl-line-2);
+  background: var(--xl-white);
+  color: var(--xl-text-2);
+}
+.btn-xs:hover {
+  border-color: var(--xl-accent-line);
+  color: var(--xl-text);
+}
+.btn-xs.primary {
+  background: var(--xl-grad-accent);
+  border-color: transparent;
+  color: #fff;
+}
+.btn-xs.danger:hover {
+  border-color: rgba(217, 107, 120, 0.45);
+  color: #c85563;
 }
 
-.sessions {
-  position: relative;
+/* B. 多 Agent 协作链路卡（预留给下一轮多源协作，本轮按需渲染） */
+.collab-card {
+  padding: 8px 9px;
+  border-radius: 11px;
+  background: linear-gradient(135deg, #faf7ff 0%, #fff7fa 100%);
+  border: 1px solid var(--xl-accent-line);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.collab-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.collab-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--xl-text);
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.collab-stage {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: var(--xl-radius-pill);
+  background: var(--xl-white);
+  border: 1px solid var(--xl-line-2);
+  color: var(--xl-violet);
   flex: none;
+}
+.collab-workers {
+  margin-left: 6px;
+  padding-left: 8px;
+  border-left: 1.5px solid var(--xl-accent-line);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.worker-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 7px;
+  background: var(--xl-white);
+  border: 1px solid var(--xl-line);
+  font-size: 11px;
+}
+.worker-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--xl-text-2);
+}
+.worker-meta {
+  font-size: 10px;
+  color: var(--xl-text-3);
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
+
+/* C. 活跃 / 已完成会话行 */
+.session-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 8px;
+  border-radius: var(--xl-radius-row);
+  background: var(--xl-white);
+  border: 1px solid var(--xl-line);
+}
+.session-row:hover {
+  border-color: var(--xl-accent-line);
+  background: var(--xl-hover);
+}
+.session-main {
+  flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 2px;
-  max-height: 76px;
-  margin-top: 4px;
-  overflow-y: auto;
 }
-
-/* ⚠️ 这一条**必须显式写**：UA 样式表的 `[hidden] { display:none }` 会被上面那句
-   `display: flex` 覆盖掉 —— 后果是"折叠"根本没生效（抓图才发现）。
-   本仓库为此踩过两次（上一次是 #composer 默认显示了出来）。 */
-.sessions[hidden] {
-  display: none;
-}
-
-.session {
+.session-line1 {
   display: flex;
   align-items: center;
-  gap: 7px;
-  height: 24px;
-  padding: 0 9px;
-  border: 1px solid transparent;
-  border-radius: var(--xl-radius-row);
-  background: transparent;
-  color: var(--xl-text-2);
-  font: inherit;
-  font-size: var(--xl-fs-body);
-  text-align: left;
-  cursor: pointer;
+  gap: 5px;
 }
-.session:hover {
-  background: var(--xl-hover);
-}
-.session[aria-current="true"] {
-  background: var(--xl-soft);
-  border-color: var(--xl-accent-line);
-  color: var(--xl-text-strong);
-  box-shadow: 0 1px 4px rgba(232, 137, 166, 0.14);
-}
-.session .title {
-  flex: 1;
-  min-width: 0;
+.session-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--xl-text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-
-/* 状态点：颜色沿用桌宠窗口里的 halo 语义。
-   注意选择器不带 .session —— 折叠态的 header 里也有一个 .dot */
-.dot {
-  flex: none;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: #b8b1c3;
-}
-[data-state="running"] .dot {
-  background: #5ba98b;
-  box-shadow: 0 0 0 3px rgba(91, 169, 139, 0.14);
-}
-[data-state="approval"] .dot {
-  background: var(--xl-gold);
-  box-shadow: 0 0 0 3px rgba(217, 180, 94, 0.16);
-}
-[data-state="question"] .dot {
-  background: var(--xl-violet);
-}
-[data-state="done"] .dot {
-  background: #5ba98b;
-}
-.session[data-state="error"] .dot {
-  background: #c7566a;
-}
-
-/* 细分隔线：中间亮两头淡，不用硬边框 */
-.sep {
-  position: relative;
-  flex: none;
-  height: 1px;
-  margin: 7px 0 6px;
-  background: linear-gradient(90deg, transparent, var(--xl-accent-line) 18%, rgba(169, 139, 216, 0.2) 82%, transparent);
-}
-
-/* ── 输入框：吸收折叠/展开的高度差 ───────────────────────────── */
-#input {
-  position: relative;
-  flex: 1 1 auto;
-  min-height: 40px;
-  width: 100%;
-  padding: 7px 9px;
-  border: 1px solid var(--xl-line-2);
-  border-radius: var(--xl-radius-row);
-  background: var(--xl-white);
-  color: var(--xl-text);
-  font: inherit;
-  font-size: var(--xl-fs-body);
-  line-height: 1.45;
-  resize: none;
-  outline: none;
-  user-select: text;
-  box-shadow: inset 0 1px 3px rgba(46, 42, 51, 0.04);
-}
-#input::placeholder {
-  color: var(--xl-text-3);
-}
-#input:focus {
-  border-color: var(--xl-accent);
-  box-shadow: inset 0 1px 3px rgba(46, 42, 51, 0.04), 0 0 0 3px rgba(232, 137, 166, 0.16);
-}
-
-.actions {
-  position: relative;
-  flex: none;
-  display: flex;
-  gap: 6px;
-  margin-top: 6px;
-}
-
-.item {
-  height: 30px;
-  padding: 0 10px;
-  border: 1px solid var(--xl-line-2);
-  border-radius: var(--xl-radius-btn);
-  background: var(--xl-white);
+.session-activity {
+  font-size: var(--xl-fs-small);
   color: var(--xl-text-2);
-  font: inherit;
-  font-size: 12.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.session-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+  flex: none;
+}
+.session-time {
+  font-size: 10px;
+  color: var(--xl-text-3);
+  font-variant-numeric: tabular-nums;
+}
+.ack-btn {
+  border: 1px solid rgba(91, 169, 139, 0.35);
+  background: #ebf7f2;
+  color: #468f73;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: var(--xl-radius-pill);
   cursor: pointer;
 }
-.item:hover {
-  border-color: var(--xl-accent-line);
-  color: var(--xl-accent);
-}
-.item.primary {
-  flex: 2;
-  border: 0;
-  color: #fff;
-  font-weight: 700;
-  background: var(--xl-grad-accent);
-  box-shadow: var(--xl-shadow-btn);
-}
-.item.primary:hover {
-  color: #fff;
-  filter: brightness(1.03);
-}
-.item.danger {
-  flex: 1;
-  color: #c7566a;
-  border-color: rgba(199, 86, 106, 0.3);
-}
-.item.danger:hover {
-  color: #c7566a;
-  border-color: rgba(199, 86, 106, 0.55);
+.ack-btn:hover {
+  background: #dff2ea;
 }
 
-/* ── 一行状态：本次 tokens · 缓存 · 插件连接 ───────────────────── */
-.status {
-  position: relative;
+.empty-state {
+  padding: 14px 10px;
+  text-align: center;
+  color: var(--xl-text-3);
+  font-size: 11.5px;
+  line-height: 1.55;
+  background: #faf6f8;
+  border-radius: 10px;
+  border: 1px dashed var(--xl-line-2);
+}
+
+/* ── 4. 底部上下文条（DeepSeek 峰谷 + 用量按需挂载） ──────────── */
+.m-footer {
   flex: none;
+  padding-top: 7px;
+  border-top: 1px solid var(--xl-line);
+}
+
+.ctx-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: #faf6f8;
+  border: 1px solid var(--xl-line);
+  font-size: var(--xl-fs-label);
+  color: var(--xl-text-2);
+  font-variant-numeric: tabular-nums;
+}
+.ctx-left {
   display: flex;
   align-items: center;
   gap: 5px;
-  padding: 4px 2px 0;
-  font-size: var(--xl-fs-small);
-  color: var(--xl-text-3);
+  min-width: 0;
+  overflow: hidden;
 }
-.status .k {
-  color: var(--xl-text-4);
+.ctx-left span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.status b {
-  color: var(--xl-text-strong);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-.status b + .k {
-  margin-left: 5px;
-}
-#linkState {
-  margin-left: auto;
-  font-weight: 600;
-  color: #c7566a;
-}
-#linkState[data-link="up"] {
-  color: #3f7f5c;
-}
-#linkState::before {
-  content: "";
-  display: inline-block;
-  width: 7px;
-  height: 7px;
-  margin-right: 6px;
+.peak-dot {
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
-  background: currentColor;
+  flex: none;
+  background: #5ba98b;
 }
-#linkState[data-link="up"]::before {
-  box-shadow: 0 0 0 3px rgba(91, 169, 139, 0.14);
+.peak-dot.on {
+  background: var(--xl-gold);
+}
+.ctx-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--xl-text-3);
+  flex: none;
+}
+.ctx-right b {
+  color: var(--xl-text);
+  font-weight: 600;
 }
 
-/* 一行反馈（"已派活" / "派活失败(503)"），成功后自动淡出 */
-.hint {
-  position: relative;
-  flex: none;
-  padding: 3px 2px 0;
+/* 轻量提示条 */
+.m-toast {
+  margin-top: 6px;
   font-size: var(--xl-fs-small);
-  color: #3f7f5c;
+  color: var(--xl-accent-strong);
+  background: var(--xl-accent-bg);
+  border-radius: 7px;
+  padding: 4px 8px;
+  text-align: center;
 }
-.hint[data-kind="error"] {
-  color: #c7566a;
+.m-toast[hidden] {
+  display: none;
 }

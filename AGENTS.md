@@ -23,7 +23,8 @@ Electron 透明置顶窗（显示器）→ IPC → Live2D 渲染端；另有操�
 | `packages/pet-plugin/` | Host 插件（零依赖、零构建）：路由 + `reducer.js` 状态机（**主动提醒引擎 `reminders.js` 已于 2026-10-11 按用户要求整体删除**） |
 | `packages/pet-shell/` | Electron 主进程：SSE 订阅、`pet://` 协议、光标轮询命中测试、窗口/构图持久化 |
 | `packages/pet-shell/renderer/` | 渲染端：`pet.js`（普通脚本）/ `live2d.js`（**ES 模块**）/ `hit-math.js` / `motion-policy.js` |
-| `tools/check-plugin.mjs` | **自测，改任何东西都要跑**（当前 **285 项**，必须全绿；**数字会变，以实际输出为准**） |
+| `packages/pet-theme/` | DSH 伴生主题（亮色忆晶珍珠 / 暗色 δ-me13）：Host 路由 + Client 插槽层（`conversation.hero.frame`）+ 双模开书转场 |
+| `tools/check-plugin.mjs` | **自测，改任何东西都要跑**（当前 **308 项**，必须全绿；**数字会变，以实际输出为准**） |
 | `docs/`·`chajian/` | 文档与研究记录（**大多带历史包袱，先读接手状态报告**） |
 
 ## 2. "改什么 → 怎么生效"（实测，别猜）
@@ -32,6 +33,7 @@ Electron 透明置顶窗（显示器）→ IPC → Live2D 渲染端；另有操�
 |---|---|---|
 | `packages/pet-plugin/*.js` | **重启 DSH**（`hmr.root` 实测**无效**，ESM 缓存不失效） | `/xilian-pet/health` 的 **`code` 变大**（别看 `uptimeMs`） |
 | `packages/pet-shell/**` | **重启桌宠**（`Ctrl+Shift+Q` → `start-pet.cmd`） | `packages/pet-shell/.state/pet.log` 的构建指纹 |
+| `packages/pet-theme/*.js` | 改完先 `node tools/build-theme-client.mjs`；再**刷新 DSH 页面**（Client 由页面模块表加载，必要时重启 DSH） | 页面里 `window.__XILIAN_THEME_INSTANCE__` 有值；Host 侧看 `/xilian-theme/health` 的 `code` |
 | profile 的 `cordis.patch.yml` | 会让插件重新 `apply()`，**但加载的仍是旧模块** | 同上：**只看 `code`** |
 
 ## 3. 硬红线（违反过的都出过真事故）
@@ -71,7 +73,7 @@ Electron 透明置顶窗（显示器）→ IPC → Live2D 渲染端；另有操�
 ## 5. 常用命令
 
 ```powershell
-node tools/check-plugin.mjs                    # 自测（285 项，必须全绿；不需要 DSH）
+node tools/check-plugin.mjs                    # 自测（308 项，必须全绿；不需要 DSH）
 Invoke-RestMethod "$env:DSH_WEB_URL/xilian-pet/health"   # 端口会变，别写死
 .\start-pet.cmd   /   .\start-pet.cmd --check  # 桌宠（Ctrl+Shift+Q 退出）
 node tools/package-release.mjs --with-model --with-electron

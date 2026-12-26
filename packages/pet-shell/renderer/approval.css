@@ -22,17 +22,25 @@ body {
 }
 
 #card {
+  /* 风险分级的颜色：--risk = 强调色（描边/圆点/徽章），--bg = 卡片底色。
+     默认值 = 原来的橙 + 原来的深红棕（旧插件 / 没有 risk 字段时保持原样）。
+     2026-11-28 用户："把弹窗自身的颜色也改一下，现在这种区分度太低了"
+     → 底色也按等级染色，描边加粗到 2px，并在下方叠一层同色淡光晕。 */
+  --risk: #ff8f70;
+  --bg: rgba(46, 28, 30, 0.97);
   display: flex;
   flex-direction: column;
   width: 100%;
   height: 100%;
   padding: 10px 12px;
   border-radius: 14px;
-  background: rgba(46, 28, 30, 0.97);
-  border: 1px solid rgba(255, 150, 120, 0.7);
+  background: var(--bg);
+  border: 2px solid var(--risk);
   /* 阴影范围（offset+blur=26px）必须小于窗口留白（main.js 的 CARD_SHADOW_PAD=32），
      否则会被窗口矩形裁出直线边（面板就踩过这个坑，见接手报告 4.13）。 */
-  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.45);
+  box-shadow:
+    0 8px 18px rgba(0, 0, 0, 0.45),
+    0 0 14px -2px var(--risk);
   color: #fff;
   animation: cardIn 120ms ease-out;
 }
@@ -77,6 +85,72 @@ body {
     opacity: 0.45;
     transform: scale(0.8);
   }
+}
+
+/* ── 风险分级（2026-11-25）：四档四色，**只做展示** ────────────────────
+   高危=红 / 中危=琥珀 / 低危=绿 / 未知=蓝灰。
+   颜色只在这里定义，approval.js 只负责设置 data-level。 */
+#card[data-level='high'] {
+  --risk: #e2686a;
+  --bg: rgba(58, 27, 31, 0.97);
+}
+#card[data-level='medium'] {
+  --risk: #e0a05a;
+  --bg: rgba(56, 42, 22, 0.97);
+}
+#card[data-level='low'] {
+  --risk: #63b36d;
+  --bg: rgba(25, 47, 31, 0.97);
+}
+#card[data-level='unknown'] {
+  --risk: #8c9bb5;
+  --bg: rgba(31, 37, 51, 0.97);
+}
+
+.dot {
+  background: var(--risk);
+}
+
+#riskBadge {
+  margin-left: auto;
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  color: #1b1114;
+  background: var(--risk);
+}
+
+/* 命令里的命中片段：底色跟着命中等级，正文提亮，保证在深色卡片上可读 */
+.hit {
+  border-radius: 3px;
+  padding: 0 1px;
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+}
+.hit[data-level='high'] {
+  background: rgba(226, 104, 106, 0.38);
+  color: #ffd9d9;
+}
+.hit[data-level='medium'] {
+  background: rgba(224, 160, 90, 0.32);
+  color: #ffe6c7;
+}
+.hit[data-level='low'] {
+  background: rgba(99, 179, 109, 0.28);
+  color: #d8f5dd;
+}
+
+/* "分级依据"那一行：比命令小一号、比 hint 亮一点 —— 用户要能据此否决分级 */
+#riskWhy {
+  margin-top: 2px;
+  font-size: 10.5px;
+  line-height: 1.3;
+  color: rgba(255, 255, 255, 0.62);
+  max-height: 28px;
+  overflow: hidden;
 }
 
 #command {

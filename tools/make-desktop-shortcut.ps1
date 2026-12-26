@@ -13,7 +13,10 @@ param(
   [Parameter(Mandatory = $true)][string]$SourceIcon,
   [Parameter(Mandatory = $true)][string]$IconDest,
   [Parameter(Mandatory = $true)][string]$Target,
-  [Parameter(Mandatory = $true)][string]$LinkName
+  [Parameter(Mandatory = $true)][string]$LinkName,
+  [string]$Arguments = '',
+  [string]$WorkingDirectory = '',
+  [string]$LauncherScript = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -24,6 +27,9 @@ if ($IconDest -match '[^\x20-\x7E]') {
 }
 if (-not (Test-Path -LiteralPath $SourceIcon)) { throw ("SourceIcon missing: " + $SourceIcon) }
 if (-not (Test-Path -LiteralPath $Target)) { throw ("Target missing: " + $Target) }
+if ($LauncherScript -ne '' -and -not (Test-Path -LiteralPath $LauncherScript)) {
+  throw ("LauncherScript missing: " + $LauncherScript)
+}
 
 # --- 2) place the icon ----------------------------------------------------
 $iconDir = Split-Path -Parent $IconDest
@@ -37,10 +43,14 @@ $desktop = [Environment]::GetFolderPath('Desktop')
 if (-not $desktop -or -not (Test-Path -LiteralPath $desktop)) { throw 'Desktop folder not found' }
 $linkPath = Join-Path $desktop $LinkName
 
+$workDir = if ($WorkingDirectory -ne '') { $WorkingDirectory } else { Split-Path -Parent $Target }
+$resolvedArgs = if ($Arguments -ne '') { $Arguments } elseif ($LauncherScript -ne '') { '"' + $LauncherScript + '"' } else { '' }
+
 $sh = New-Object -ComObject WScript.Shell
 $lnk = $sh.CreateShortcut($linkPath)
 $lnk.TargetPath = $Target
-$lnk.WorkingDirectory = Split-Path -Parent $Target
+if ($resolvedArgs -ne '') { $lnk.Arguments = $resolvedArgs }
+$lnk.WorkingDirectory = $workDir
 $lnk.IconLocation = ($IconDest + ',0')
 $lnk.Description = 'Xilian desktop pet'
 $lnk.Save()
@@ -49,8 +59,11 @@ $lnk.Save()
 $read = $sh.CreateShortcut($linkPath)
 Write-Output ("link  : " + $linkPath)
 Write-Output ("  target: " + $read.TargetPath)
+if ($resolvedArgs -ne '') { Write-Output ("  args  : " + $read.Arguments) }
+Write-Output ("  dir   : " + $read.WorkingDirectory)
 Write-Output ("  icon  : " + $read.IconLocation)
 if ($read.TargetPath -ne $Target) { throw 'readback mismatch: TargetPath' }
+if ($resolvedArgs -ne '' -and $read.Arguments -ne $resolvedArgs) { throw 'readback mismatch: Arguments' }
 if ($read.IconLocation -ne ($IconDest + ',0')) { throw 'readback mismatch: IconLocation' }
 
 # --- 4) nudge the shell so the new icon shows up without re-login ---------

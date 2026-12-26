@@ -63,9 +63,10 @@ const here = dirname(fileURLToPath(import.meta.url))
 const ROOT = join(here, '..')
 
 const argv = process.argv.slice(2)
-const withModel = argv.includes('--with-model')
-const withElectron = argv.includes('--with-electron')
-const withNode = argv.includes('--with-node')
+const themeOnly = argv.includes('--theme-only')
+const withModel = !themeOnly && argv.includes('--with-model')
+const withElectron = !themeOnly && argv.includes('--with-electron')
+const withNode = !themeOnly && argv.includes('--with-node')
 const dryRun = argv.includes('--dry-run')
 const outArg = argv.find((a) => a.startsWith('--out='))?.split('=')[1]
 /** 这一版的更新说明。不传的话清单里 notes 会留空，并在结尾**大声提醒**（别静默发布空说明） */
@@ -75,9 +76,9 @@ const noPrune = argv.includes('--no-prune')
 /** 不打包，只收拾 dist-release/：每种形态留最新一份，其余删掉 */
 const pruneOnly = argv.includes('--prune-only')
 
-const options = { withModel, withElectron, withNode }
+const options = { themeOnly, withModel, withElectron, withNode }
 const STAGE_ROOT = join(ROOT, '.release')
-const PKG_NAME = 'xilian-pet'
+const PKG_NAME = themeOnly ? 'xilian-theme' : 'xilian-pet'
 const STAGE_DIR = join(STAGE_ROOT, PKG_NAME)
 const INFO_NAME = 'VERSION.txt'
 const RELEASE_DIR = join(ROOT, 'dist-release')
@@ -139,7 +140,7 @@ console.log(`  输出     : ${zipPath}`)
 console.log(`  模式     : ${dryRun ? '只列清单（--dry-run）' : '实际打包'}`)
 console.log('')
 
-const all = collectReleaseFiles(ROOT, { withModel, withElectron })
+const all = collectReleaseFiles(ROOT, { themeOnly, withModel, withElectron })
 const included = all
 
 // 便携 Node 从 .cache/ 拷进来（名字与源路径不同，所以单独处理）
@@ -172,7 +173,9 @@ console.log('')
 
 // ── 自检：必需文件都在吗 ──────────────────────────────────────────
 const includedNames = [...included, ...extras.map((e) => e.name)]
-const missing = requiredInRelease({ withModel, withElectron, withNode }).filter((rel) => !includedNames.includes(rel))
+const missing = requiredInRelease({ themeOnly, withModel, withElectron, withNode }).filter(
+  (rel) => !includedNames.includes(rel),
+)
 if (missing.length > 0) {
   console.error('❌ 缺少必需文件，发行包会跑不起来：')
   for (const m of missing) console.error(`     ${m}`)
@@ -181,19 +184,23 @@ if (missing.length > 0) {
 console.log('  ✅ 必需文件齐全')
 
 // ── 体积提示 ─────────────────────────────────────────────────────
-if (withNode && !withElectron) {
-  console.log('  ⚠️  只带便携 Node、不带 Electron：接收方首次运行**仍然要下 100 MB Electron**，')
-  console.log('      这 35 MB 的 Node 只对"没有 DSH 的人"有意义。要三合一请加 --with-electron。')
-}
-if (withNode) {
-  console.log('  ℹ️  内含便携 Node：接收方**不需要**预装 Node.js')
+if (themeOnly) {
+  console.log('  ℹ️  独立伴生主题包：不含桌宠、模型与 Electron，解压后双击 安装主题.cmd 即可')
 } else {
-  console.log('  ℹ️  不含 Node：用 DSH 自带的运行时（`安装.cmd` 会去找 %USERPROFILE%\\.dsh\\dsh-runtimes）')
-}
-if (withElectron) {
-  console.log('  ⚠️  含 367 MB Electron，zip 后约 140~160 MB —— 适合网盘 / GitHub Releases，不适合聊天软件直发')
-} else {
-  console.log('  ℹ️  不含 Electron：接收方首次运行会自动下载（约 100 MB，走华为云镜像）')
+  if (withNode && !withElectron) {
+    console.log('  ⚠️  只带便携 Node、不带 Electron：接收方首次运行**仍然要下 100 MB Electron**，')
+    console.log('      这 35 MB 的 Node 只对"没有 DSH 的人"有意义。要三合一请加 --with-electron。')
+  }
+  if (withNode) {
+    console.log('  ℹ️  内含便携 Node：接收方**不需要**预装 Node.js')
+  } else {
+    console.log('  ℹ️  不含 Node：用 DSH 自带的运行时（`安装.cmd` 会去找 %USERPROFILE%\\.dsh\\dsh-runtimes）')
+  }
+  if (withElectron) {
+    console.log('  ⚠️  含 367 MB Electron，zip 后约 140~160 MB —— 适合网盘 / GitHub Releases，不适合聊天软件直发')
+  } else {
+    console.log('  ℹ️  不含 Electron：接收方首次运行会自动下载（约 100 MB，走华为云镜像）')
+  }
 }
 
 if (dryRun) {
@@ -313,5 +320,9 @@ console.log(`   1. 提交 ${MANIFEST_FILE}（它变了，检查更新靠它）`)
 console.log(`   2. 发布到 GitHub Releases（一条命令，幂等可重跑）：node tools/publish-release.mjs`)
 console.log(`      —— 它按清单里的下载地址发布，tag 用 v${version}；重复执行不会重复上传`)
 console.log('   3. 接收方解压到**一个新目录**（别覆盖旧目录，避免半新半旧的残留文件）')
-console.log('   4. 双击「安装.cmd」→ 重启 DSH → 双击 start-pet.cmd')
+console.log(
+  themeOnly
+    ? '   4. 双击「安装主题.cmd」→ 重启 DSH（或刷新 DSH 页面）'
+    : '   4. 双击「安装.cmd」→ 重启 DSH → 双击 start-pet.cmd',
+)
 console.log('（暂存 .release/ 留着核对；不打包时用 --prune-only 收拾旧包；想留历史版本加 --no-prune）')

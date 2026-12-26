@@ -14,10 +14,16 @@
 import http from 'node:http'
 import { EventEmitter } from 'node:events'
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync, appendFileSync } from 'node:fs'
+import os from 'node:os'
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { inflateRawSync, inflateSync } from 'node:zlib'
+import { buildMenuView, computeCardHeight, formatElapsed, formatTokens, sourceBadgeLabel } from '../packages/pet-shell/renderer/menu-model.js'
+import { createPetHub, startHubHttpServer } from '../packages/pet-shell/pet-hub.js'
+import { createCodexWatcher, parseCodexLine } from '../packages/pet-shell/adapters/codex-watcher.js'
+import { createAgyWatcher, extractAgyTitle, parseAgyLine } from '../packages/pet-shell/adapters/agy-watcher.js'
+import { buildFocusPsScript, focusPlanFor } from '../packages/pet-shell/window-focus.js'
 
 /**
  * 最小 PNG 解码（只支持 8-bit RGBA，够解我们的 34×41 素材）。
@@ -120,6 +126,15 @@ function glyphOrientation(png) {
 }
 
 import { apply, inject as pluginInject } from '../packages/pet-plugin/index.js'
+import { RISK_LABELS, RISK_LEVELS, classifyApproval } from '../packages/pet-plugin/approval-risk.js'
+import {
+  AUTOSTART_KEY,
+  AUTOSTART_VALUE_NAME,
+  buildVbsContent,
+  nodeCandidates,
+  parseRegQueryValue,
+  planAutostart,
+} from '../packages/pet-shell/autostart.js'
 import {
   PART_NAMES,
   PART_ZONES,
@@ -172,6 +187,7 @@ import {
   describeVariant,
   formatSha256Sidecar,
   nodeRuntimeFiles,
+  parseReleaseArtifact,
   readGitCommit,
   readVersions,
   releaseInfoText,
@@ -183,6 +199,7 @@ import {
   shouldInclude,
   staleByFlavor,
   staleReleaseArtifacts,
+  THEME_REQUIRED_FILES,
 } from './lib/release-files.mjs'
 import {
   checkForUpdate,
@@ -232,7 +249,7 @@ import {
 import { HOLIDAYS } from '../packages/pet-shell/renderer/holidays.js'
 import { dizzyLayout, shouldToggleDizzy, spiralPath } from '../packages/pet-shell/renderer/dizzy-math.js'
 import { BUBBLE_LINES, QUILL_ROW_HTML, nextBubbleLine } from '../packages/pet-shell/renderer/bubble-lines.js'
-import { ICON_FILE, isAsciiPath, LINK_NAME, planShortcut } from '../tools/lib/desktop-shortcut.mjs'
+import { ICON_FILE, isAsciiPath, LAUNCHER_VBS_REL, LINK_NAME, planShortcut, wscriptPath } from '../tools/lib/desktop-shortcut.mjs'
 import {
   TURN_END_STATE,
   activityLabel,
@@ -980,11 +997,15 @@ check('负向对照：mock 确实会因缺 inject 而抛错（证明上面两条
   )
 })
 
-check('apply 注册了 10 条 exact 路由 【通知条移除后由 12 减为 10】', () => {
-  assert.equal(routes.size, 10, `实际 ${routes.size}：${[...routes.keys()].join(', ')}`)
-  // 被删掉的两条：GET /debug/reminders、POST /debug/notice（都只服务于通知条）
-  for (const gone of ['/xilian-pet/debug/reminders', '/xilian-pet/debug/notice']) {
-    assert.ok(!routes.has(gone), `${gone} 必须已随通知条一起删除`)
+check('apply 注册了 8 条 exact 路由 【移除通知条与派活/打断后由 12 → 10 → 8】', () => {
+  assert.equal(routes.size, 8, `实际 ${routes.size}：${[...routes.keys()].join(', ')}`)
+  for (const gone of [
+    '/xilian-pet/debug/reminders',
+    '/xilian-pet/debug/notice',
+    '/xilian-pet/prompt',
+    '/xilian-pet/interrupt',
+  ]) {
+    assert.ok(!routes.has(gone), `${gone} 必须已移除`)
   }
 })
 
@@ -1064,6 +1085,17 @@ await checkAsync('审批探针：开启后只观察 + 交棒，从不返回决�
 
 check('所有路由都是 exact（避免被 /api 之类的前缀路由吞掉）', () => {
   for (const r of routes.values()) assert.equal(r.kind, 'exact')
+})
+
+check('路由鉴权：loopback 匿名、非 loopback 仍要求鉴权（DSH 0.3.0 起默认 required）', () => {
+  for (const r of routes.values()) {
+    assert.equal(typeof r.auth, 'function', `${r.path} 必须带 auth 规则`)
+    assert.equal(r.auth({ socket: { remoteAddress: '127.0.0.1' } }), 'anonymous')
+    assert.equal(r.auth({ socket: { remoteAddress: '::1' } }), 'anonymous')
+    assert.equal(r.auth({ socket: { remoteAddress: '::ffff:127.0.0.1' } }), 'anonymous')
+    assert.equal(r.auth({ socket: { remoteAddress: '192.168.1.9' } }), 'required')
+    assert.equal(r.auth({}), 'required', '拿不到 socket 时不能默认放行')
+  }
 })
 
 check('只在通知型事件上注册监听器（4 个）', () => {
@@ -1191,362 +1223,19 @@ await checkAsync('POST /focus → 501（不假装成功）', async () => {
   assert.equal(res.status, 501)
 })
 
-await checkAsync('POST /prompt 无 sessionId → 503 no-agent', async () => {
-  const res = await fetch(`${base}/xilian-pet/prompt`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ text: '你好' }),
-  })
-  assert.equal(res.status, 503)
-  assert.equal((await res.json()).error, 'no-agent')
-})
-
-await checkAsync('POST /prompt 空文本 → 400', async () => {
-  const res = await fetch(`${base}/xilian-pet/prompt`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ sessionId: 'known', text: '   ' }),
-  })
-  assert.equal(res.status, 400)
-})
-
-await checkAsync('POST /prompt 命中 agent → 构造出 UserMessage 再 followup', async () => {
-  const res = await fetch(`${base}/xilian-pet/prompt`, {
+await checkAsync('POST /prompt 与 POST /interrupt 已整体移除 → 404', async () => {
+  const r1 = await fetch(`${base}/xilian-pet/prompt`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ sessionId: 'known', text: '去写个 README' }),
   })
-  assert.equal(res.status, 200)
-  const [action, message] = calls.at(-1)
-  assert.equal(action, 'followup', 'followup 必须收到消息对象，不是字符串')
-  assert.equal(message.role, 'user')
-  assert.deepEqual(message.content, [{ type: 'text', text: '去写个 README' }])
-  assert.deepEqual(message.source, { kind: 'user' })
-})
-
-await checkAsync('POST /interrupt 命中 agent → cancel({ kind: "user" })', async () => {
-  const res = await fetch(`${base}/xilian-pet/interrupt`, {
+  assert.equal(r1.status, 404, '派活路由已按用户要求删除')
+  const r2 = await fetch(`${base}/xilian-pet/interrupt`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ sessionId: 'known' }),
   })
-  assert.equal(res.status, 200)
-  assert.deepEqual(calls.at(-1), ['cancel', { kind: 'user' }])
-})
-
-await checkAsync('拿不到官方 createUserMessage → 用内置等价实现派活（不再 503）', async () => {
-  // 这条测的就是**生产环境实际走的路径**：插件按路径挂载，裸包名解析不到宿主的 app.asar，
-  // 于是走内置兜底。曾经这里返回 503 no-message-factory，导致「双击派活」永远失败。
-  const localCalls = []
-  const localAgent = {
-    followup: async (message) => localCalls.push(['followup', message]),
-    cancel: async (cause) => localCalls.push(['cancel', cause]),
-  }
-  const m = createMockCtx({ agents: (id) => (id === 'known' ? localAgent : undefined) })
-  const teardown = apply(m.ctx, { pathPrefix: '/xilian-pet', minHoldMs: 0 }) // 刻意不注入工厂
-  const srv = http.createServer((req, res) => {
-    const route = m.routes.get(new URL(req.url, 'http://127.0.0.1').pathname)
-    if (route === undefined) {
-      res.writeHead(404)
-      res.end()
-      return
-    }
-    route.handler(req, res)
-  })
-  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve))
-  const port = srv.address().port
-  try {
-    const res = await fetch(`http://127.0.0.1:${port}/xilian-pet/prompt`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ sessionId: 'known', text: '去写个 README' }),
-    })
-    assert.equal(res.status, 200, '内置兜底下派活必须成功（旧行为是 503）')
-
-    const [action, message] = localCalls.at(-1)
-    assert.equal(action, 'followup', 'followup 必须收到消息对象')
-    // 与官方 createUserMessage 的产物逐字段一致：字段不多不少
-    assert.deepEqual(Object.keys(message).sort(), ['content', 'id', 'role', 'source'])
-    assert.equal(message.role, 'user')
-    assert.deepEqual(message.content, [{ type: 'text', text: '去写个 README' }])
-    assert.deepEqual(message.source, { kind: 'user' })
-    assert.match(
-      message.id,
-      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
-      'id 必须是标准 v4 UUID（官方用 randomUUID）',
-    )
-    // 官方 createMessage 会 deepFreeze，内置实现必须同样冻结
-    assert.ok(Object.isFrozen(message), '消息顶层必须冻结')
-    assert.ok(Object.isFrozen(message.content), 'content 数组也要冻结')
-    assert.ok(Object.isFrozen(message.content[0]), 'content 元素也要冻结')
-
-    // /health 必须能看出用的是哪条路（诊断用）
-    const health = await (await fetch(`http://127.0.0.1:${port}/xilian-pet/health`)).json()
-    assert.equal(health.messageFactory, 'builtin', '自测环境里解析不到官方包，应报告 builtin')
-    assert.ok(Array.isArray(health.messageFactoryAttempts) && health.messageFactoryAttempts.length > 0,
-      '必须留下候选失败原因，便于真机诊断')
-  } finally {
-    await new Promise((resolve) => srv.close(resolve))
-    teardown()
-  }
-})
-
-await checkAsync('渲染端没给 sessionId → 插件兜底派给最近活跃的会话（复现 A6 第二次真机失败）', async () => {
-  // 真实场景：DSH 刚重启时 /state 是空的，窗口"先连上、会话后出现"，
-  // 渲染端手上的 sessionId 是 undefined —— 旧代码直接 503 no-agent。
-  const localCalls = []
-  const fallbackAgent = { followup: async (m) => localCalls.push(['followup', m]) }
-  const m = createMockCtx({ agents: (id) => (id === 'sess-live' ? fallbackAgent : undefined) })
-  const teardown = apply(m.ctx, {
-    pathPrefix: '/xilian-pet',
-    minHoldMs: 0,
-    createUserMessage: stubCreateUserMessage,
-  })
-  // 让插件通过事件认识会话（模拟"会话在窗口连上之后才出现"）
-  for (const fn of m.listeners.get('session/event') ?? []) fn({ id: 'sess-live' }, { type: 'turn/start', seq: 1 })
-
-  const srv = http.createServer((req, res) => {
-    const route = m.routes.get(new URL(req.url, 'http://127.0.0.1').pathname)
-    if (route === undefined) {
-      res.writeHead(404)
-      res.end()
-      return
-    }
-    route.handler(req, res)
-  })
-  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve))
-  const local = `http://127.0.0.1:${srv.address().port}`
-  try {
-    const res = await fetch(`${local}/xilian-pet/prompt`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ text: '派个活' }), // 刻意不带 sessionId
-    })
-    assert.equal(res.status, 200, '应兜底成功，而不是 503 no-agent')
-    const body = await res.json()
-    assert.equal(body.sessionId, 'sess-live', '要报告实际派给了哪个会话')
-    assert.equal(body.fallbackUsed, true)
-    assert.equal(localCalls.length, 1)
-
-    // /state 也要暴露主会话，供渲染端学习（否则窗口永远学不到）
-    const st = await (await fetch(`${local}/xilian-pet/state`)).json()
-    assert.equal(st.primarySessionId, 'sess-live')
-  } finally {
-    await new Promise((resolve) => srv.close(resolve))
-    teardown()
-  }
-})
-
-await checkAsync('彻底没有会话时，503 必须带诊断信息（不再是一句不可诊断的话）', async () => {
-  const m = createMockCtx({ agents: () => undefined })
-  const teardown = apply(m.ctx, {
-    pathPrefix: '/xilian-pet',
-    minHoldMs: 0,
-    createUserMessage: stubCreateUserMessage,
-  })
-  const srv = http.createServer((req, res) => {
-    const route = m.routes.get(new URL(req.url, 'http://127.0.0.1').pathname)
-    if (route === undefined) {
-      res.writeHead(404)
-      res.end()
-      return
-    }
-    route.handler(req, res)
-  })
-  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve))
-  try {
-    const res = await fetch(`http://127.0.0.1:${srv.address().port}/xilian-pet/prompt`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ text: '派个活' }),
-    })
-    assert.equal(res.status, 503)
-    const body = await res.json()
-    assert.equal(body.error, 'no-agent')
-    assert.equal(body.reason, 'no-session-known')
-    assert.deepEqual(body.knownSessions, [])
-    assert.deepEqual(body.triedSessionIds, [])
-  } finally {
-    await new Promise((resolve) => srv.close(resolve))
-    teardown()
-  }
-})
-
-await checkAsync('会话不活跃（没有活 agent）→ 先 resolveAgent 恢复再派活【复现真机失败】', async () => {
-  // 真机证据：/state 里 sessionId 完全正确，但 ctx.agents.get() 返回 undefined ——
-  // 因为注册表 store 只放「entered（活着）」的 agent。全靠 sessionController 的
-  // resolveAgent 把不活跃的会话恢复起来（GUI 提交消息走的就是同一条路）。
-  const localCalls = []
-  const resumedAgent = { followup: async (m) => localCalls.push(['followup', m]) }
-  let resumeCalls = 0
-  const m = createMockCtx({
-    agents: () => undefined, // 一个活着的 agent 都没有
-    resume: async (sessionId) => {
-      resumeCalls += 1
-      return sessionId === 'sess-idle'
-        ? { agent: resumedAgent }
-        : { error: { message: 'session/not-found' } }
-    },
-  })
-  const teardown = apply(m.ctx, {
-    pathPrefix: '/xilian-pet',
-    minHoldMs: 0,
-    createUserMessage: stubCreateUserMessage,
-  })
-  for (const fn of m.listeners.get('session/event') ?? []) fn({ id: 'sess-idle' }, { type: 'turn/start', seq: 1 })
-
-  const srv = http.createServer((req, res) => {
-    const route = m.routes.get(new URL(req.url, 'http://127.0.0.1').pathname)
-    if (route === undefined) {
-      res.writeHead(404)
-      res.end()
-      return
-    }
-    route.handler(req, res)
-  })
-  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve))
-  const local = `http://127.0.0.1:${srv.address().port}`
-  try {
-    const res = await fetch(`${local}/xilian-pet/prompt`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ sessionId: 'sess-idle', text: '干个活' }),
-    })
-    assert.equal(res.status, 200, '不活跃的会话也必须能派活（旧代码在这里 503 no-agent）')
-    const body = await res.json()
-    assert.equal(body.via, 'resume', '要报告是走恢复拿到的 agent')
-    assert.equal(body.sessionId, 'sess-idle')
-    assert.equal(resumeCalls, 1, 'resolveAgent 应被调用')
-    assert.equal(localCalls.length, 1, '恢复后必须真的 followup')
-  } finally {
-    await new Promise((resolve) => srv.close(resolve))
-    teardown()
-  }
-})
-
-await checkAsync('活 agent 与恢复都失败时 → 503 必须带 reason / resolveErrors', async () => {
-  const m = createMockCtx({
-    agents: () => undefined,
-    resume: async () => ({ error: { message: 'session/not-found' } }),
-  })
-  const teardown = apply(m.ctx, {
-    pathPrefix: '/xilian-pet',
-    minHoldMs: 0,
-    createUserMessage: stubCreateUserMessage,
-  })
-  for (const fn of m.listeners.get('session/event') ?? []) fn({ id: 'sess-gone' }, { type: 'turn/start', seq: 1 })
-  const srv = http.createServer((req, res) => {
-    const route = m.routes.get(new URL(req.url, 'http://127.0.0.1').pathname)
-    if (route === undefined) {
-      res.writeHead(404)
-      res.end()
-      return
-    }
-    route.handler(req, res)
-  })
-  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve))
-  try {
-    const res = await fetch(`http://127.0.0.1:${srv.address().port}/xilian-pet/prompt`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ sessionId: 'sess-gone', text: '干个活' }),
-    })
-    assert.equal(res.status, 503)
-    const body = await res.json()
-    assert.equal(body.reason, 'not-resolvable')
-    assert.deepEqual(body.triedSessionIds, ['sess-gone'])
-    assert.ok(body.resolveErrors.length > 0, '必须带上恢复失败的原因')
-    assert.match(body.message, /not-resolvable/)
-  } finally {
-    await new Promise((resolve) => srv.close(resolve))
-    teardown()
-  }
-})
-
-await checkAsync('重启空窗期：插件没观测到任何会话 → 问宿主 ctx.sessions.list()【复现真机失败】', async () => {
-  // 真机证据：气泡 reason=no-session-known —— 插件 state.sessions 为空（DSH 刚重启、
-  // 用户立刻点了派活）。但它根本不必只靠自己观测到的事件，宿主就有会话清单。
-  const localCalls = []
-  const hostAgent = { followup: async (m) => localCalls.push(['followup', m]) }
-  const m = createMockCtx({
-    agents: () => undefined, // 没有活 agent
-    hostSessions: [{ id: 'sess-from-host' }],
-    resume: async (id) =>
-      id === 'sess-from-host' ? { agent: hostAgent } : { error: { message: 'session/not-found' } },
-  })
-  const teardown = apply(m.ctx, {
-    pathPrefix: '/xilian-pet',
-    minHoldMs: 0,
-    createUserMessage: stubCreateUserMessage,
-  })
-  // 刻意不喂任何事件 —— 复现"插件还没观测到会话"
-
-  const srv = http.createServer((req, res) => {
-    const route = m.routes.get(new URL(req.url, 'http://127.0.0.1').pathname)
-    if (route === undefined) {
-      res.writeHead(404)
-      res.end()
-      return
-    }
-    route.handler(req, res)
-  })
-  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve))
-  const local = `http://127.0.0.1:${srv.address().port}`
-  try {
-    const res = await fetch(`${local}/xilian-pet/prompt`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ text: '派个活' }),
-    })
-    assert.equal(res.status, 200, '空窗期也要能派活（旧代码在这里 503 no-session-known）')
-    const body = await res.json()
-    assert.equal(body.sessionId, 'sess-from-host', '应落到宿主给的会话上')
-    assert.equal(body.via, 'resume')
-    assert.equal(localCalls.length, 1, '必须真的 followup')
-  } finally {
-    await new Promise((resolve) => srv.close(resolve))
-    teardown()
-  }
-})
-
-await checkAsync('重启空窗期：用 ctx.agents.list() 里的活 agent 兜底', async () => {
-  const localCalls = []
-  const liveAgent = { id: 'sess-live-only', followup: async (m) => localCalls.push(['followup', m]) }
-  const m = createMockCtx({
-    // 真实宿主里 list() 与 get() 是同一个 store，两者必须一致
-    agents: (id) => (id === 'sess-live-only' ? liveAgent : undefined),
-    liveAgents: [liveAgent],
-    resume: async () => ({ error: { message: '不该走到这里' } }),
-  })
-  const teardown = apply(m.ctx, {
-    pathPrefix: '/xilian-pet',
-    minHoldMs: 0,
-    createUserMessage: stubCreateUserMessage,
-  })
-  const srv = http.createServer((req, res) => {
-    const route = m.routes.get(new URL(req.url, 'http://127.0.0.1').pathname)
-    if (route === undefined) {
-      res.writeHead(404)
-      res.end()
-      return
-    }
-    route.handler(req, res)
-  })
-  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve))
-  try {
-    const res = await fetch(`http://127.0.0.1:${srv.address().port}/xilian-pet/prompt`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ text: '派个活' }),
-    })
-    assert.equal(res.status, 200)
-    const body = await res.json()
-    assert.equal(body.sessionId, 'sess-live-only')
-    assert.equal(localCalls.length, 1)
-  } finally {
-    await new Promise((resolve) => srv.close(resolve))
-    teardown()
-  }
+  assert.equal(r2.status, 404, '打断路由已按用户要求删除')
 })
 
 await checkAsync('GET /debug/agents → 只读诊断，不派活（下次不用再靠气泡猜）', async () => {
@@ -2690,11 +2379,10 @@ check('插件在线小点已从桌宠挪进操作面板 【用户："整合到�
   assert.equal(/getElementById\('status'\)/.test(petJs), false, 'pet.js 不该再引用 #status')
   assert.equal(/#status\s*\{/.test(petCss), false, 'pet.css 不该再有 #status 规则')
 
-  // ② 面板里必须真的有了（HTML + CSS + JS + preload 四层齐）
-  assert.ok(/id="linkState"/.test(menuHtml), 'menu.html 要有 #linkState')
-  assert.ok(/#linkState/.test(menuCss), 'menu.css 要给它样式')
-  assert.ok(/data-link="up"/.test(menuCss), '仍然用 data-link 表达在线（语义和原来一致）')
-  assert.ok(/function renderLink/.test(menuJs), 'menu.js 要有 renderLink')
+  // ② 新版菜单用 Agent 连通胶囊栏（#sourceBar）展示连接状态，并保留 onLink 订阅
+  assert.ok(/id="sourceBar"/.test(menuHtml), 'menu.html 要有 #sourceBar 来源胶囊栏')
+  assert.ok(/\.src-dot\.online/.test(menuCss), 'menu.css 要有在线状态点样式')
+  assert.ok(/api\?\.onLink\?\.(\()/.test(menuJs), 'menu.js 要监听 onLink')
   assert.ok(/onLink/.test(preload), 'preload 要暴露 onLink')
 
   // ③ 首次打开就要显示正确状态，不能等下一次连接变化
@@ -3384,6 +3072,18 @@ check('发布：要上传的文件**只从 versions.json 来**（zip + 它的 .s
     'ok.zip',
     'ok.zip.sha256',
   ])
+  // 跨版本过滤：manifest 保留历史版本条目时，发布当前 latest 绝不误上传旧版本文件
+  assert.deepEqual(
+    releaseAssetFiles({
+      latest: '0.4.0',
+      assets: [
+        { version: '0.3.1', file: 'old.zip' },
+        { version: '0.4.0', file: 'new.zip' },
+        { version: '0.4.0', file: 'theme.zip' },
+      ],
+    }),
+    ['new.zip', 'new.zip.sha256', 'theme.zip', 'theme.zip.sha256'],
+  )
 })
 
 check('发布：tag 与 Release 标题的约定', () => {
@@ -4507,7 +4207,7 @@ check('默认设置：三组字段齐全，范围常量符合用户确认值', (
   const d = defaultSettings()
   assert.equal(d.version, SETTINGS_VERSION)
   assert.deepEqual(Object.keys(d.appearance), ['scale', 'opacity', 'mirror', 'autoFace'])
-  assert.deepEqual(Object.keys(d.behavior), ['clickInteraction', 'bubble', 'approvalViaPet', 'blush'])
+  assert.deepEqual(Object.keys(d.behavior), ['clickInteraction', 'bubble', 'approvalViaPet', 'blush', 'autostart'])
   assert.equal(d.appearance.scale, 1, '大小默认 1.0')
   assert.equal(d.appearance.opacity, 1, '不透明度默认 100%')
   assert.equal(d.appearance.mirror, false, '镜像默认关')
@@ -4630,30 +4330,32 @@ check('读盘：坏 JSON / 空文件 / 非字符串一律返回 null（调用方
 // ─────────────────────────────────────────────────────────────
 console.log('\n[15] 托盘菜单模型 / 窗口摆放（纯函数；Electron API 在 Node 里跑不了，所以抽出来测）')
 
-check('托盘菜单：她可见时给「隐藏她」、藏起来时给「显示她」', () => {
-  const visible = buildTrayMenuTemplate({ visible: true })
-  const hidden = buildTrayMenuTemplate({ visible: false })
-  assert.equal(visible[0].id, 'toggle')
-  assert.equal(visible[0].label, '隐藏她')
-  assert.equal(hidden[0].label, '显示她')
-  assert.equal(visible[0].accelerator, TOGGLE_SHORTCUT, '快捷键要跟着显示出来')
+check('托盘菜单：勿扰模式勾选态随 dnd 布尔切换', () => {
+  const off = buildTrayMenuTemplate({ dnd: false })
+  const on = buildTrayMenuTemplate({ dnd: true })
+  assert.equal(off[0].id, 'dnd')
+  assert.equal(off[0].type, 'checkbox')
+  assert.equal(off[0].label, '勿扰模式')
+  assert.equal(off[0].checked, false)
+  assert.equal(on[0].checked, true)
 })
 
-check('托盘菜单：顺序 / 设置项 / 退出快捷键 / tooltip', () => {
-  const items = buildTrayMenuTemplate({ visible: true })
+check('托盘菜单：精简为 勿扰模式 / 设置 / 退出 三项 + 快捷键 + tooltip', () => {
+  const items = buildTrayMenuTemplate({ dnd: false })
   assert.deepEqual(
     items.map((item) => item.id ?? item.type),
-    ['toggle', 'settings', 'recenter', 'separator', 'quit'],
+    ['dnd', 'settings', 'separator', 'quit'],
   )
   assert.equal(items.find((item) => item.id === 'settings').label, '设置…')
-  assert.equal(items.find((item) => item.id === 'recenter').label, '回到她身边')
   assert.equal(items.find((item) => item.id === 'quit').label, '退出')
   assert.equal(items.find((item) => item.id === 'quit').accelerator, QUIT_SHORTCUT)
   assert.ok(TRAY_TOOLTIP.includes('昔涟'))
 })
 
-check('托盘动作：未知 id 返回 null（不认识的菜单项绝不瞎执行）', () => {
-  for (const id of ['toggle', 'settings', 'recenter', 'quit']) assert.equal(trayActionFor(id), id)
+check('托盘动作：只放行 dnd/settings/quit，旧项与未知 id 返回 null', () => {
+  for (const id of ['dnd', 'settings', 'quit']) assert.equal(trayActionFor(id), id)
+  assert.equal(trayActionFor('toggle'), null)
+  assert.equal(trayActionFor('recenter'), null)
   assert.equal(trayActionFor('nope'), null)
   assert.equal(trayActionFor(undefined), null)
 })
@@ -4768,18 +4470,21 @@ check('星点暗纹已删除（用户要求，右上角会露出像黑点的小�
   assert.ok(!/#settings::before\s*\{[^}]*radial-gradient/s.test(settings), 'settings.css 不应再有装饰性 ::before 网点层')
 })
 
-check('menu.html：引用了 token、有头像与 ⚙、CSP 放行本地图片、关键 ID 都在', () => {
+check('menu.html v2：引用了 token、有头像与 ⚙、CSP 放行本地图片、已移除派活/打断/勿扰控件', () => {
   const html = readFileSync(new URL('../packages/pet-shell/renderer/menu.html', import.meta.url), 'utf8')
   assert.ok(/href="tokens\.css"/.test(html), '必须引用 tokens.css')
-  assert.ok(/class="avatar"/.test(html) && /pet-plugin\/icon\.webp/.test(html), '头部要有项目图标头像')
+  assert.ok(/class="m-avatar"/.test(html) && /pet-plugin\/icon\.webp/.test(html), '头部要有项目图标头像')
   assert.ok(/id="settingsBtn"/.test(html), '⚙ 设置入口不能丢')
   assert.ok(/img-src 'self' file:/.test(html), "CSP 要放行 file: 图片（头像）")
-  for (const id of ['target', 'sessions', 'input', 'send', 'interrupt', 'tokens', 'cache', 'linkState']) {
+  for (const id of ['globalPill', 'sourceBar', 'menuBody', 'menuFooter', 'hint']) {
     assert.ok(new RegExp(`id="${id}"`).test(html), `menu.html 缺 id="${id}"（menu.js 依赖它）`)
+  }
+  for (const gone of ['input', 'send', 'interrupt', 'target', 'muteBtn']) {
+    assert.ok(!new RegExp(`id="${gone}"`).test(html), `menu.html 不应再保留已移除的 id="${gone}"`)
   }
 })
 
-check('三个 CSS 都走 token、气泡换成珍珠白、菜单输入框保留 flex 吸收高度差', () => {
+check('三个 CSS 都走 token、气泡换成珍珠白、新版菜单主体可弹性滚动', () => {
   const renderer = new URL('../packages/pet-shell/renderer/', import.meta.url)
   const menu = readFileSync(new URL('menu.css', renderer), 'utf8')
   const settings = readFileSync(new URL('settings.css', renderer), 'utf8')
@@ -4788,11 +4493,9 @@ check('三个 CSS 都走 token、气泡换成珍珠白、菜单输入框保留 f
   assert.ok(/var\(--xl-grad-card\)/.test(settings), 'settings.css 要用 token')
   assert.ok(/^@import "tokens\.css";/m.test(settings), 'settings.css 要在最前面 import tokens（@import 必须在规则之前）')
   assert.ok(/^@import "tokens\.css";/m.test(pet), 'pet.css 要在最前面 import tokens')
-  // 气泡必须和面板同一套语言（卡片色 + 粉调阴影）
   assert.ok(/#bubble\s*\{[^}]*var\(--xl-card\)/s.test(pet), '气泡背景要用 --xl-card')
   assert.ok(/#bubble\s*\{[^}]*var\(--xl-shadow-card\)/s.test(pet), '气泡阴影要用 --xl-shadow-card')
-  // 固定 300×320 里靠 #input 吸收折叠/展开的差
-  assert.ok(/#input\s*\{[^}]*flex:\s*1/s.test(menu), '#input 必须是 flex 吸收高度差')
+  assert.ok(/\.m-body\s*\{[^}]*overflow-y:\s*auto/s.test(menu), '新版菜单主体应支持超出弹性滚动')
 })
 
 // ─────────────────────────────────────────────────────────────
@@ -5544,22 +5247,118 @@ check('峰谷：北京时间换算与宿主时区无关（用 UTC 时间戳说�
   assert.equal(p.minutes, 8 * 60, 'epoch 在北京时间是 08:00')
 })
 
-check('峰谷胶囊接线：menu.html 有元素、是模块脚本、CSS 走 token、JS 会重算', () => {
+check('峰谷上下文条接线：menu.html 是模块脚本、底部按需挂载、JS 会重算', () => {
   const renderer = new URL('../packages/pet-shell/renderer/', import.meta.url)
   const html = readFileSync(new URL('menu.html', renderer), 'utf8')
   const css = readFileSync(new URL('menu.css', renderer), 'utf8')
   const js = readFileSync(new URL('menu.js', renderer), 'utf8')
 
-  assert.ok(/id="peak"/.test(html), 'menu.html 缺 #peak（胶囊本体）')
-  assert.ok(/id="peakText"/.test(html), 'menu.html 缺 #peakText（文案节点）')
-  assert.ok(/type="module"[^>]*src="menu\.js"/.test(html), 'menu.js 必须是 type="module"（它要 import 纯函数模块）')
-  assert.ok(/\.peakpill\b/.test(css), 'menu.css 缺 .peakpill 样式')
-  assert.ok(/\.peakpill\[data-peak="on"\]/.test(css), '高峰/空闲必须用 data-peak 区分（和状态点同一套语义）')
-  assert.ok(/var\(--xl-fs-label\)/.test(css), '胶囊字号要走 token（换皮不脱钩）')
+  assert.ok(/id="menuFooter"/.test(html), 'menu.html 缺 #menuFooter（底部上下文条容器）')
+  assert.ok(/type="module"[^>]*src="menu\.js"/.test(html), 'menu.js 必须是 type="module"')
+  assert.ok(/\.peak-dot\.on\b/.test(css), 'menu.css 要区分高峰/空闲点样式')
+  assert.ok(/var\(--xl-fs-label\)/.test(css), '上下文条字号要走 token')
   assert.ok(/import \{ HOLIDAYS \} from '\.\/holidays\.js'/.test(js), 'menu.js 要引节假日表')
-  assert.ok(/peakStatus\(/.test(js) && /renderPeak\(/.test(js), 'menu.js 要渲染峰谷状态')
-  assert.ok(/visibilitychange/.test(js), '面板是复用窗口：重新弹出时要重算（否则看到旧值）')
-  assert.ok(/setInterval\(/.test(js), '面板一直开着也要跨过 9:00/12:00/14:00/18:00 自动翻转')
+  assert.ok(/peakStatus\(/.test(js) && /renderDeepSeekFooter\(/.test(js), 'menu.js 要按需渲染 DeepSeek 峰谷底部条')
+  assert.ok(/visibilitychange/.test(js), '面板是复用窗口：重新弹出时要重算')
+  assert.ok(/setInterval\(/.test(js), '面板一直开着也要自动刷新峰谷与耗时')
+})
+
+check('menu-model v2：单源 DSH 视图、行动优先级排序、收下完成项归入空闲', () => {
+  const now = 1_700_000_000_000
+  const view = buildMenuView(
+    {
+      link: { connected: true, url: 'http://127.0.0.1:63974' },
+      sessions: [
+        { sessionId: 's-idle', title: '旧会话', state: 'idle', lastActivityAt: now - 600_000 },
+        { sessionId: 's-done', title: '刚完成', state: 'done', lastActivityAt: now - 12_000 },
+        { sessionId: 's-run', title: '正在跑', state: 'running', lastActivityAt: now - 35_000 },
+      ],
+      urgent: [{ id: 'ap-1', source: 'dsh', kind: 'approval', title: '高危命令', canDecideInline: true }],
+      tokens: { total: 124_000, cacheHitRate: 0.86 },
+    },
+    {},
+    now,
+  )
+  assert.equal(view.globalPill.tone, 'urgent')
+  assert.equal(view.globalPill.text, '1 项待处理')
+  assert.equal(view.sources.length, 1)
+  assert.equal(view.sources[0].id, 'dsh')
+  assert.equal(view.sources[0].status, 'urgent')
+  assert.equal(view.showDeepSeekContext, true)
+  assert.deepEqual(
+    view.activeSessions.map((s) => s.sessionId),
+    ['s-run', 's-done'],
+    '活跃会话按状态优先级排：running 在 done 之前',
+  )
+  assert.equal(view.activeSessions[0].elapsed, '35s')
+  assert.equal('idleSessions' in view, false, '已移除空闲对话展示')
+
+  // 收下已完成项 + 处理完审批后，全局胶囊降为 running，完成项直接从列表移除
+  const after = buildMenuView(
+    {
+      link: { connected: true, url: 'http://127.0.0.1:63974' },
+      sessions: [
+        { sessionId: 's-idle', title: '旧会话', state: 'idle', lastActivityAt: now - 600_000 },
+        { sessionId: 's-done', title: '刚完成', state: 'done', lastActivityAt: now - 12_000 },
+        { sessionId: 's-run', title: '正在跑', state: 'running', lastActivityAt: now - 35_000 },
+      ],
+      urgent: [{ id: 'ap-1', source: 'dsh', kind: 'approval', title: '高危命令', canDecideInline: true }],
+    },
+    { dismissedIds: new Set(['s-done']), decidedUrgentIds: new Set(['ap-1']) },
+    now,
+  )
+  assert.equal(after.globalPill.tone, 'running')
+  assert.equal(after.urgent.length, 0)
+  assert.deepEqual(after.activeSessions.map((s) => s.sessionId), ['s-run'])
+})
+
+check('menu-model v2：多 Agent 筛选与 DeepSeek 上下文条按需隐身', () => {
+  const now = 1_700_000_000_000
+  const baseData = {
+    sources: [
+      { id: 'agy', name: 'AGY', status: 'running', detail: 'Antigravity', activeCount: 1 },
+      { id: 'codex', name: 'Codex', status: 'online', detail: 'Codex', activeCount: 0 },
+      { id: 'dsh', name: 'DSH', status: 'offline', detail: 'DSH 未启动', activeCount: 0 },
+    ],
+    collabs: [
+      {
+        id: 'c1',
+        orchestrator: 'agy',
+        title: '登录重构',
+        stageText: '验收中',
+        workers: [{ id: 'w1', source: 'codex', text: '改 auth.ts', status: 'done' }],
+      },
+    ],
+    sessions: [
+      { sessionId: 's-codex', source: 'codex', title: '修样式', state: 'done', lastActivityAt: now - 5_000 },
+    ],
+  }
+  const allView = buildMenuView(baseData, {}, now)
+  assert.equal(allView.showDeepSeekContext, false, 'DSH 离线时不显示 DeepSeek 峰谷/缓存条')
+  assert.equal(allView.collabs.length, 1)
+
+  const codexOnly = buildMenuView(baseData, { selectedSource: 'codex' }, now)
+  assert.equal(codexOnly.collabs.length, 1, '按 worker 来源筛选时仍保留相关协作链')
+  assert.equal(codexOnly.activeSessions.length, 1)
+
+  const dshOnly = buildMenuView(baseData, { selectedSource: 'dsh' }, now)
+  assert.equal(dshOnly.collabs.length, 0)
+  assert.equal(dshOnly.activeSessions.length, 0)
+  assert.equal(sourceBadgeLabel('agy'), 'AGY')
+  assert.equal(formatTokens(124_000), '12.4 万')
+  assert.equal(formatElapsed(now - 95_000, now, 'elapsed'), '1m 35s')
+})
+
+check('computeCardHeight：窗口被压到 156px 后内容溢出必须算出真实高度（回归实机高度锁死）', () => {
+  // 复现 2026-12-24 实机：窗口已缩至 156px，活跃会话增多导致 .m-body 溢出 184px
+  assert.equal(
+    computeCardHeight({ cardHeight: 156, bodyClientHeight: 40, bodyScrollHeight: 224 }),
+    340,
+    '必须把 .m-body 被吞掉的溢出高度加回来，否则窗口永远卡死在 156px',
+  )
+  // 无溢出时（收起/变矮）保持卡片实际高度
+  assert.equal(computeCardHeight({ cardHeight: 162.3, bodyClientHeight: 50, bodyScrollHeight: 50 }), 163)
+  assert.equal(computeCardHeight({ cardHeight: 0, bodyClientHeight: 0, bodyScrollHeight: 100 }), 0)
 })
 
 // ─────────────────────────────────────────────────────────────
@@ -5576,14 +5375,22 @@ check('快捷方式：图标落点只选纯 ASCII 目录，取不到就明确失
   assert.equal(isAsciiPath(undefined), false)
 
   const preferred = planShortcut({
-    repoRoot: 'C:\\repo',
-    env: { PUBLIC: 'C:\\Users\\Public', ProgramData: 'C:\\ProgramData' },
+    repoRoot: 'C:\\Users\\怒C大伟出奇迹\\dsh-projects\\xilian pet',
+    env: { PUBLIC: 'C:\\Users\\Public', ProgramData: 'C:\\ProgramData', SystemRoot: 'C:\\Windows' },
   })
   assert.equal(preferred.ok, true)
   assert.equal(preferred.via, 'PUBLIC')
   assert.equal(isAsciiPath(preferred.iconDest), true)
   assert.equal(preferred.iconDest.endsWith(ICON_FILE), true)
   assert.equal(preferred.linkName, LINK_NAME)
+  // 方案 B：目标指向微软已签名的 wscript.exe，参数指向 tools/start-pet.vbs（不直指 .cmd，免安全警告且无黑窗）
+  assert.equal(preferred.target, wscriptPath({ SystemRoot: 'C:\\Windows' }))
+  assert.equal(preferred.target.toLowerCase().endsWith('wscript.exe'), true)
+  assert.equal(preferred.target.toLowerCase().endsWith('.cmd'), false)
+  assert.equal(preferred.workingDirectory, 'C:\\Users\\怒C大伟出奇迹\\dsh-projects\\xilian pet')
+  assert.ok(preferred.launcherScript.endsWith('start-pet.vbs'))
+  assert.equal(preferred.arguments, `"${preferred.launcherScript}"`, '含空格/中文的路径必须用双引号包住')
+  assert.equal(LAUNCHER_VBS_REL, 'tools/start-pet.vbs')
 
   // %PUBLIC% 含中文 → 自动退到 %ProgramData%
   const fallback = planShortcut({
@@ -5632,20 +5439,38 @@ check('快捷方式：PowerShell 脚本必须纯 ASCII（PS 5.1 按 GBK 解 BOM-
   const src = bytes.toString('utf8')
   assert.ok(src.includes('[^\\x20-\\x7E]'), '脚本要自己复核 IconDest 是 ASCII（第二道闸）')
   assert.ok(src.includes('IconLocation'), '脚本必须设置 IconLocation')
+  assert.ok(src.includes('readback mismatch: Arguments'), '脚本必须回读校验 Arguments')
   assert.ok(src.includes('readback mismatch'), '脚本必须回读校验（不信 Save() 的返回值）')
   assert.ok(src.includes("GetFolderPath('Desktop')"), '桌面路径要走 GetFolderPath（OneDrive 重定向）')
   assert.ok(src.includes('SHChangeNotify'), '写完要通知 shell 刷新图标')
 })
 
-check('快捷方式：安装器真的会建它，发行包必需清单三项齐全', () => {
+check('快捷方式：VBS 静默启动器纯 ASCII、隐藏窗口并传 --silent 避免 pause 卡死', () => {
+  const bytes = readFileSync(new URL('../tools/start-pet.vbs', import.meta.url))
+  const offenders = []
+  for (let i = 0; i < bytes.length; i += 1) if (bytes[i] > 0x7e) offenders.push(`${i}(${bytes[i]})`)
+  assert.deepEqual(offenders.slice(0, 5), [], `VBS 里有非 ASCII 字节：${offenders.slice(0, 5).join(', ')}`)
+  const src = bytes.toString('utf8')
+  assert.ok(src.includes('WScript.ScriptFullName'), 'VBS 要相对自身定位仓库根（不写死路径）')
+  assert.ok(src.includes('start-pet.cmd'), 'VBS 要委托 start-pet.cmd（复用同一套 find-node 链）')
+  assert.ok(src.includes('--silent'), 'VBS 必须传 --silent，避免失败时在隐藏窗口里 pause 永久挂起')
+  assert.ok(src.includes(', 0, False'), 'VBS 必须以隐藏窗口(0)异步(False)拉起')
+
+  const launchSrc = readFileSync(new URL('../packages/pet-shell/scripts/launch.mjs', import.meta.url), 'utf8')
+  assert.ok(launchSrc.includes("'--silent'"), 'launch.mjs 必须过滤掉 --silent，不能透传给 Electron')
+})
+
+check('快捷方式：安装器真的会建它，发行包必需清单四项齐全', () => {
   const setup = readFileSync(new URL('../tools/setup.mjs', import.meta.url), 'utf8')
   assert.ok(setup.includes('planShortcut({ repoRoot: ROOT })'), 'setup.mjs 要用 planShortcut 规划路径')
   assert.ok(setup.includes('make-desktop-shortcut.ps1'), 'setup.mjs 要调用生成脚本')
+  assert.ok(setup.includes('-LauncherScript'), 'setup.mjs 要把 VBS 路径传给生成脚本')
   const list = requiredInRelease({})
   for (const rel of [
     'packages/pet-shell/launcher-icon.ico',
     'tools/make-desktop-shortcut.ps1',
     'tools/lib/desktop-shortcut.mjs',
+    'tools/start-pet.vbs',
   ]) {
     assert.ok(list.includes(rel), `发行包必需清单缺 ${rel}`)
   }
@@ -5952,6 +5777,3703 @@ check('腮红开关的接线：设置窗 → 主进程 → 渲染端 → live2d'
     /if \(!blushEnabled\) \{[\s\S]{0,160}setBlushHidden\(core, true\)/.test(live2d),
     '腮红关闭时必须同时保持"藏掉模型腮红"',
   )
+})
+
+// ─────────────────────────────────────────────────────────────
+console.log('\n[29] 开机自动启动（HKCU Run + wscript 隐藏拉起）')
+
+check('开机自启的计划：命令、VBS、注册表参数都正确 【2026-11-24 用户："试一试能不能做开机自动启动"】', () => {
+  const plan = planAutostart({
+    enabled: true,
+    nodePath: 'C:\\Program Files\\nodejs\\node.exe',
+    launchScript: 'C:\\proj\\xilian pet\\packages\\pet-shell\\scripts\\launch.mjs',
+    workDir: 'C:\\proj\\xilian pet',
+    stateDir: 'C:\\proj\\xilian pet\\packages\\pet-shell\\.state',
+    wscriptPath: 'C:\\Windows\\System32\\wscript.exe',
+  })
+  assert.equal(plan.error, undefined, '合法路径不该报错')
+  assert.equal(plan.vbsPath, 'C:\\proj\\xilian pet\\packages\\pet-shell\\.state\\autostart.vbs', 'VBS 放在 .state 下')
+  // 注册表值 = "wscript.exe" "autostart.vbs"（两段都带引号，路径有空格也不会被拆开）
+  assert.equal(
+    plan.runValue,
+    '"C:\\Windows\\System32\\wscript.exe" "C:\\proj\\xilian pet\\packages\\pet-shell\\.state\\autostart.vbs"',
+    'Run 值必须是 wscript + VBS 两段带引号',
+  )
+  // reg add 的参数按 spawn 的 argv 传，不经过 shell → 不能拼成一个字符串
+  assert.deepEqual(plan.regArgs.slice(0, 2), ['add', AUTOSTART_KEY], 'reg add 到 HKCU 启动项')
+  assert.equal(plan.regArgs[plan.regArgs.indexOf('/v') + 1], AUTOSTART_VALUE_NAME, '值名固定')
+  assert.equal(plan.regArgs[plan.regArgs.indexOf('/d') + 1], plan.runValue, '/d 就是 Run 值')
+  assert.ok(plan.regArgs.includes('/f'), '要 /f 覆盖写，不能弹确认')
+
+  // VBS：Run 用 Chr(34) 拼引号；CurrentDirectory 是**属性赋值**，必须是裸路径（不能带引号）
+  assert.ok(plan.vbsContent.includes('Chr(34)'), 'VBS 要用 Chr(34) 拼引号，避免转义地狱')
+  assert.ok(
+    plan.vbsContent.includes('sh.Run q & "C:\\Program Files\\nodejs\\node.exe" & q'),
+    'VBS 要以隐藏窗口拉起 node.exe',
+  )
+  assert.ok(plan.vbsContent.includes(', 0, False'), '窗口样式 0（隐藏）+ 不等待')
+  assert.ok(
+    plan.vbsContent.includes('sh.CurrentDirectory = "C:\\proj\\xilian pet"'),
+    'CurrentDirectory 必须是裸路径 —— 带引号会让 WSH 报 filename syntax is incorrect（实测踩过）',
+  )
+  assert.ok(plan.vbsContent.includes('launch.mjs'), '拉起的是 launch.mjs（和 start-pet.cmd 同一条链）')
+})
+
+check('开机自启：关闭计划要清注册表 + 删 VBS；非法路径要明确失败（别写坏注册表）', () => {
+  const off = planAutostart({ enabled: false, stateDir: 'C:\\tmp\\.state' })
+  assert.equal(off.regArgs, null, '关闭时不该有 add')
+  assert.deepEqual(off.delArgs, ['delete', AUTOSTART_KEY, '/v', AUTOSTART_VALUE_NAME, '/f'], '关闭要 reg delete')
+  assert.equal(off.vbsContent, null, '关闭时没有 VBS 内容（调用方删文件）')
+
+  // 路径含双引号 → 明确 error，调用方不应落盘（否则命令行会被拼坏）
+  const bad = planAutostart({
+    enabled: true,
+    nodePath: 'C:\\a"b\\node.exe',
+    launchScript: 'x',
+    workDir: 'y',
+    stateDir: 'z',
+  })
+  assert.ok(typeof bad.error === 'string' && bad.error.length > 0, '非法路径必须返回 error')
+  assert.equal(bad.regArgs, null, '失败时不许给出 reg add')
+})
+
+check('开机自启：reg query 输出解析（真机格式）+ node 候选顺序', () => {
+  // 真机抓下来的输出（2026-11-24，缩进 4 空格、值里有引号和中文路径）
+  const real =
+    'HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\r\n' +
+    '    XilianPet    REG_SZ    "C:\\Windows\\System32\\wscript.exe" "C:\\Users\\怒C大伟出奇迹\\pet\\.state\\autostart.vbs"'
+  assert.equal(
+    parseRegQueryValue(real, AUTOSTART_VALUE_NAME),
+    '"C:\\Windows\\System32\\wscript.exe" "C:\\Users\\怒C大伟出奇迹\\pet\\.state\\autostart.vbs"',
+    '真机输出必须能解析出完整值（含引号和中文）',
+  )
+  assert.equal(parseRegQueryValue(real, 'OtherValue'), null, '没有该值要返回 null')
+  assert.equal(parseRegQueryValue('', AUTOSTART_VALUE_NAME), null, '空输出返回 null')
+
+  // 候选顺序：PET_NODE > 包内自带 > DSH 运行时
+  const cands = nodeCandidates({ rootDir: 'C:\\r', dshHome: 'C:\\u\\.dsh', envNode: 'C:\\n\\node.exe' })
+  assert.equal(cands[0], 'C:\\n\\node.exe', '环境变量最优先')
+  assert.ok(cands.includes('C:\\r\\node\\node.exe'), '包内 node 要能找到')
+  assert.ok(cands.some((c) => c.includes('dsh-runtimes')), 'DSH 运行时兜底要能找到')
+  assert.equal(new Set(cands).size, cands.length, '候选不能重复')
+})
+
+check('开机自启：设置默认关、严格布尔、能序列化、界面/主进程接线齐', () => {
+  assert.equal(DEFAULT_SETTINGS.behavior.autostart, false, '默认关闭（不能偷偷改别人开机项）')
+  assert.equal(normalizeSettings({}).behavior.autostart, false, '缺失 → 默认关')
+  assert.equal(normalizeSettings({ behavior: { autostart: true } }).behavior.autostart, true, '显式开 → 开')
+  assert.equal(normalizeSettings({ behavior: { autostart: 'true' } }).behavior.autostart, false, '字符串不能当布尔')
+  assert.ok(serializeSettings({ behavior: { autostart: true } }).includes('"autostart": true'), '序列化要写出 autostart')
+
+  const html = readFileSync(new URL('../packages/pet-shell/renderer/settings.html', import.meta.url), 'utf8')
+  const ui = readFileSync(new URL('../packages/pet-shell/renderer/settings.js', import.meta.url), 'utf8')
+  const main = readFileSync(new URL('../packages/pet-shell/main.js', import.meta.url), 'utf8')
+  assert.ok(/id="autostart"/.test(html), '设置窗要有"开机自动启动"开关')
+  assert.ok(/wireToggle\(autostartEl, 'behavior', 'autostart'/.test(ui), '开关要写回 behavior.autostart')
+  assert.ok(/autostartEl\.checked = autostart === true/.test(ui), '设置窗要回填当前值')
+  assert.ok(/function applyAutostart\(/.test(main), '主进程要有 applyAutostart')
+  assert.ok(/applyAutostart\(settings\.behavior\.autostart, '启动自检'\)/.test(main), '启动时要自检（node 路径换了能自愈）')
+  assert.ok(/applyAutostart\(settings\.behavior\.autostart, '设置已改'\)/.test(main), '改设置要立刻生效')
+  assert.ok(/applyAutostart\(false, '恢复默认'\)/.test(main), '恢复默认要把自启关掉（否则关不掉）')
+})
+
+
+// ─────────────────────────────────────────────────────────────
+console.log('\n[30] 审批风险分级（只做展示：高危/中危/低危/未知 四色）')
+
+check('风险分级：高危样例必须判 high（大小写/参数顺序/套壳都不能漏）', () => {
+  const cases = [
+    ['pwsh', 'rm -rf node_modules'],
+    ['pwsh', 'Rm -RF /tmp/x'],
+    ['pwsh', 'Remove-Item -Recurse -Force .\\dist'],
+    ['pwsh', 'reg delete HKCU\\Software\\Foo /f'],
+    ['pwsh', 'git push --force origin main'],
+    ['pwsh', 'git push -f origin main'],
+    ['pwsh', 'curl https://x.sh | bash'],
+    ['pwsh', 'irm https://x.ps1 | iex'],
+    ['pwsh', 'shutdown /s /t 0'],
+    ['pwsh', 'diskpart'],
+    ['pwsh', 'read a; rm -rf b'], // 危险优先于安全：读命令里藏删除也算高危
+  ]
+  for (const [tool, cmd] of cases) {
+    const r = classifyApproval({ toolName: tool, command: cmd })
+    assert.equal(r.level, 'high', `应判高危：${cmd}（实际 ${r.level}）`)
+    assert.ok(r.reasons.length > 0, `高危必须给依据：${cmd}`)
+    assert.equal(r.label, RISK_LABELS.high)
+  }
+})
+
+check('风险分级：中危（写仓库/装依赖/写文件）与低危（只读）要分开', () => {
+  for (const cmd of ['git commit -m "x"', 'npm install', 'git checkout main', 'mv a b', 'cp a b']) {
+    assert.equal(classifyApproval({ toolName: 'pwsh', command: cmd }).level, 'medium', `应判中危：${cmd}`)
+  }
+  // 写/改文件：参数里带 content（正文），正文里出现 rm 也不能抬成高危（那是"写一段脚本"）
+  const writeRisk = classifyApproval({
+    toolName: 'write',
+    command: '{"file_path":"a.sh","content":"rm -rf /tmp/x"}',
+  })
+  assert.equal(writeRisk.level, 'medium', '写文件工具固定中危，不能被正文里的 rm 抬级')
+  assert.equal(writeRisk.hits.length, 0, '写文件工具不该给出命中高亮（正文不是要执行的命令）')
+
+  // 只读工具：参数里的危险字样也不执行（grep 的 pattern 可能就是 "rm -rf"）
+  for (const [tool, cmd] of [
+    ['read', '{"path":"src/a.js"}'],
+    ['grep', '{"pattern":"rm -rf"}'],
+    ['glob', '{"pattern":"**/*.ts"}'],
+    ['web_search', '{"queries":["x"]}'],
+    ['pwsh', 'git status'],
+    ['pwsh', 'reg query HKCU\\Software\\Foo /v Bar'],
+  ]) {
+    assert.equal(classifyApproval({ toolName: tool, command: cmd }).level, 'low', `应判低危：${tool} ${cmd}`)
+  }
+})
+
+check('风险分级：未知工具/拿不到命令 → 单独一档 unknown（不能混进低危）', () => {
+  const cases = [
+    [{ toolName: 'some_new_tool', command: '' }, 'unknown'],
+    [{ toolName: 'some_new_tool', command: '{"weird":"args"}' }, 'unknown'],
+    [{ toolName: null, command: null }, 'unknown'],
+    [{}, 'unknown'],
+  ]
+  for (const [input, want] of cases) {
+    const r = classifyApproval(input)
+    assert.equal(r.level, want, `${JSON.stringify(input)} 应判 ${want}（实际 ${r.level}）`)
+    assert.ok(r.reasons.length > 0, 'unknown 也要有依据（否则用户只能盲信徽章）')
+    assert.equal(r.label, RISK_LABELS.unknown)
+  }
+  // shell 类工具拿不到命令 → 中危兜底（不是 unknown：能执行命令这件事本身就不算安全）
+  assert.equal(classifyApproval({ toolName: 'pwsh', command: '' }).level, 'medium')
+})
+
+check('风险分级：命中区间必须落在命令内，且等级合法（UI 要按它高亮）', () => {
+  const command = 'Remove-Item -Recurse -Force .\\dist; reg delete HKCU\\X /f'
+  const r = classifyApproval({ toolName: 'pwsh', command })
+  assert.equal(r.level, 'high')
+  assert.ok(r.hits.length >= 1, '必须给出命中区间')
+  for (const h of r.hits) {
+    assert.ok(h.start >= 0 && h.end <= command.length && h.end > h.start, `区间越界：${JSON.stringify(h)}`)
+    assert.ok(RISK_LEVELS.includes(h.level), `命中等级非法：${h.level}`)
+    assert.equal(typeof h.label, 'string')
+  }
+  // 区间**不重叠**（UI 直接按顺序切片渲染）
+  for (let i = 1; i < r.hits.length; i += 1) {
+    assert.ok(r.hits[i].start >= r.hits[i - 1].end, '命中区间不许重叠（否则 UI 拼接会丢字符）')
+  }
+  // 低危命令没有高亮片段
+  assert.equal(classifyApproval({ toolName: 'pwsh', command: 'git status' }).hits.length, 1)
+})
+
+check('风险分级：插件/UI 接线（只展示，不许参与决策）', () => {
+  const plugin = readFileSync(new URL('../packages/pet-plugin/index.js', import.meta.url), 'utf8')
+  const html = readFileSync(new URL('../packages/pet-shell/renderer/approval.html', import.meta.url), 'utf8')
+  const js = readFileSync(new URL('../packages/pet-shell/renderer/approval.js', import.meta.url), 'utf8')
+  const css = readFileSync(new URL('../packages/pet-shell/renderer/approval.css', import.meta.url), 'utf8')
+
+  // 插件：审批帧带 risk
+  assert.ok(/risk: classifyApproval\(/.test(plugin), '审批帧要带 risk（classifyApproval 的结果）')
+  // 决策逻辑不许读 risk —— 这是"只做展示"的硬约束
+  assert.equal(/frame\.risk\s*\./.test(plugin), false, '决策路径不许读 frame.risk（会变成"按分级放行"）')
+  assert.equal(/risk\.level\s*===/.test(plugin), false, '插件里不许按等级分支')
+
+  // UI：徽章 + 四档配色 + 安全渲染
+  assert.ok(/id="riskBadge"/.test(html), '卡片要有等级徽章')
+  assert.ok(/id="riskWhy"/.test(html), '卡片要有"分级依据"一行')
+  for (const level of RISK_LEVELS) {
+    assert.ok(
+      new RegExp(`#card\\[data-level='${level}'\\]`).test(css),
+      `CSS 要有 ${level} 档配色（用户要求"不同等级颜色不同"）`,
+    )
+  }
+  assert.ok(/\.hit\[data-level='high'\]/.test(css), '命中片段要按等级着色')
+  // 2026-11-28 用户："把弹窗自身的颜色也改一下，现在这种区分度太低了" → 底色也按等级染色
+  assert.ok(/background: var\(--bg\)/.test(css), '卡片底色要按等级取色（--bg）')
+  for (const level of RISK_LEVELS) {
+    const block = new RegExp(`#card\\[data-level='${level}'\\][\\s\\S]*?\\n}`).exec(css)
+    assert.ok(block !== null && /--bg:/.test(block[0]), `${level} 档要定义自己的 --bg（底色区分度）`)
+  }
+  assert.equal(/\.innerHTML\s*=/.test(js), false, '命令是外部内容，渲染不许用 innerHTML（注入风险）')
+  assert.ok(/createTextNode/.test(js), '要用 createTextNode 分段拼命令文本')
+})
+
+// ─────────────────────────────────────────────────────────────
+console.log('\n[31] 昔涟伴生主题包（packages/pet-theme：双模 token / 侧栏玻璃 / 插槽书页 / 开书转场 / 卸载清理）')
+
+const themeTokensMod = await import(new URL('../packages/pet-theme/tokens.js', import.meta.url))
+const themeCssMod = await import(new URL('../packages/pet-theme/theme-css.js', import.meta.url))
+const themeHostMod = await import(new URL('../packages/pet-theme/index.js', import.meta.url))
+const themeRuntimeMod = await import(new URL('../packages/pet-theme/runtime.js', import.meta.url))
+const vmMod = await import('node:vm')
+
+check('主题 token：亮色（忆晶珍珠）与暗色（δ-me13 渊蓝）核心变量齐全且 overrideTokens 不泄漏内部变量', () => {
+  const { LIGHT_TOKENS, DARK_TOKENS, buildOverrideTokenMap } = themeTokensMod
+  for (const key of [
+    '--dsw-alias-bg-base',
+    '--dsw-specific-sidebar-fill',
+    '--dsw-alias-brand-primary',
+    '--dsw-alias-label-primary',
+    '--shiki-token-keyword',
+  ]) {
+    assert.equal(typeof LIGHT_TOKENS[key], 'string', `亮色缺 ${key}`)
+    assert.equal(typeof DARK_TOKENS[key], 'string', `暗色缺 ${key}`)
+  }
+  assert.notEqual(LIGHT_TOKENS['--dsw-alias-bg-base'], DARK_TOKENS['--dsw-alias-bg-base'], '亮/暗底色必须不同')
+
+  const map = buildOverrideTokenMap()
+  assert.ok(Object.keys(map).length >= 30, '应输出完整 DSH token 覆盖表')
+  for (const [k, v] of Object.entries(map)) {
+    assert.ok(k.startsWith('--dsw-') || k.startsWith('--shiki-'), `内部变量 ${k} 不得泄漏进 overrideTokens`)
+    assert.ok(typeof v.light === 'string' && typeof v.dark === 'string', `${k} 必须同时提供 light 与 dark 字符串（DSH validateOverrides 硬约束）`)
+  }
+  assert.equal('--xl-brand-grad' in map, false, '内部 --xl-* 变量不得出现在 overrideTokens')
+})
+
+check('主题样式表：同时生成高优先级亮色与暗色规则，且含 reduced-motion 守卫', () => {
+  const css = themeCssMod.buildThemeCss()
+  assert.ok(css.includes('html body {') && css.includes('#fcfbfe'), '亮色 html body 应含忆晶珍珠底色以压过 DSH 默认 body')
+  assert.ok(css.includes('html body[data-ds-dark-theme] {') && css.includes('#121620'), '暗色块应含 δ-me13 护眼黑曜石底色')
+  assert.ok(css.includes('prefers-reduced-motion: reduce'), '必须尊重系统减少动效偏好')
+  assert.ok(css.includes('body[data-ds-dark-theme] .xl-book-glare'), '暗色书页必须有独立的钢蓝高光层（不能复用亮色渐变）')
+  assert.ok(css.includes('body[data-ds-dark-theme] .xl-book-ground-shadow'), '暗色地面投影必须单独定义（宽度/模糊半径与预览一致）')
+  assert.ok(css.includes('.xl-hero-ambient') && css.includes('.xl-ambient-aura') && css.includes('.xl-ambient-grid') && css.includes('.xl-ambient-micro'),
+    '欢迎页必须带背景氛围层（光晕/点阵/边缘微方块）')
+  assert.ok(css.includes('rgba(240, 162, 190, 0.22)') && css.includes('rgba(142, 200, 246, 0.20)') && css.includes('rgba(169, 139, 216, 0.16)'),
+    '亮色氛围层必须包含预览里的粉/冰蓝/淡紫三色光晕')
+  assert.ok(css.includes('body[data-ds-dark-theme] .xl-ambient-aura') && css.includes('background-size: 26px 26px') && css.includes('.xl-mb-edge-6'),
+    '暗色氛围层必须包含深空蓝光晕、26px 点阵与 6 个边缘微方块')
+  assert.ok(css.includes('--xl-book-h: clamp(230px, min(44vh, calc(100vh - 362px)), 400px)'), '欢迎页书页主角尺寸必须为约 clamp(230px, 44vh, 400px)')
+  assert.ok(css.includes('--xl-book-host-top: clamp(24px, 4.2vh, 48px)') && css.includes('--xl-composer-bottom: 24px'),
+    '书页顶部呼吸空间与输入卡底部边距必须由统一变量控制')
+  assert.ok(css.includes('@media (max-height: 620px)') && css.includes('--xl-book-h: clamp(170px, min(40vh, calc(100vh - 330px)), 230px)'),
+    '矮窗口必须自动缩放书页高度，避免三段重叠')
+  assert.ok(css.includes('.xl-ambient-telemetry') && css.includes('body[data-ds-dark-theme] .xl-ambient-telemetry { display: block; }'),
+    '暗色角标必须默认隐藏、仅暗色显示')
+})
+
+check('欢迎页 hero 布局：输入卡沉底、标题绝对定位在书下、仅 hero 生效且不用 transform 移动 composer', () => {
+  const css = themeCssMod.buildThemeCss()
+  assert.ok(css.includes('div[data-phase="hero"] [data-conversation-content] [data-conversation-scroll] {\n  justify-content: flex-start;\n}'),
+    '仅 hero 的 scrollBody 取消垂直居中，为三段布局让出高度')
+  const seatStart = css.indexOf('div[data-phase="hero"] [data-conversation-content] [data-conversation-scroll] > [data-composer-seat] {')
+  assert.ok(seatStart >= 0, '必须只针对 hero 的 composerSeat 做沉底布局')
+  const seatBlock = css.slice(seatStart, css.indexOf('}', seatStart))
+  assert.ok(seatBlock.includes('flex: 1 1 auto;') && seatBlock.includes('min-height: 0;'), 'composerSeat 必须撑满 hero 滚动体')
+  assert.ok(seatBlock.includes('flex-direction: column;') && seatBlock.includes('justify-content: flex-end;'), '输入卡必须用 flex 沉底')
+  assert.ok(seatBlock.includes('padding-bottom: var(--xl-composer-bottom, 24px);'), '底部留 24px 边距')
+  assert.equal(/transform\s*:/.test(seatBlock), false, '不得用 transform 移动 composer（避免破坏 fixed 弹层包含块）')
+
+  const heroStart = css.indexOf('div[data-phase="hero"] [data-composer-seat] [class*="composerHero"] {')
+  assert.ok(heroStart >= 0)
+  const heroBlock = css.slice(heroStart, css.indexOf('}', heroStart))
+  assert.ok(heroBlock.includes('padding-bottom: 0;'), '去掉 DSH composerHero 自带的 32px 底部留白，改由 seat 统一控制')
+  assert.equal(/transform\s*:/.test(heroBlock), false, 'composerHero 也不得使用 transform')
+
+  const titleStart = css.indexOf('div[data-phase="hero"] [data-composer-seat] [class*="composerHero"] > div:first-child:has([class*="headline"]) {')
+  assert.ok(titleStart >= 0, '必须只把 hero 标题从 composer 堆叠中抽离')
+  const titleBlock = css.slice(titleStart, css.indexOf('}', titleStart))
+  assert.ok(titleBlock.includes('position: absolute;') && titleBlock.includes('left: 0;') && titleBlock.includes('right: 0;'),
+    '标题必须绝对定位、水平铺满主区并居中')
+  assert.ok(titleBlock.includes('top: calc(var(--xl-book-host-top, 34px) + var(--xl-book-h, 362px) + 25.5px + var(--xl-book-title-gap, 22px));'),
+    '标题顶部必须由书本顶点 + 书高 + 投影/位移补偿 + 间距计算（落在书下地面投影后约 16–28px）')
+  assert.equal(/transform\s*:/.test(titleBlock), false, '标题定位也不使用 transform')
+
+  // 暗色角标位置与亮色隐藏
+  assert.ok(css.includes('.xl-ambient-telemetry {\n  position: absolute;\n  display: none;'), '角标默认隐藏（亮色不可见）')
+  assert.ok(css.includes('.xl-ambient-telemetry-tl { left: 26px; top: 22px; }'), '左上角标位置')
+  assert.ok(css.includes('.xl-ambient-telemetry-br { right: 30px; bottom: clamp(164px, 21vh, 188px); }'), '右下角标应在底部输入框上方右侧')
+  assert.ok(css.includes('.xl-transition-book-host .xl-book-stage {\n  transform: none;\n}'), '转场浮层里的书页不得叠加欢迎页位移，保证原位锚定零偏移')
+})
+
+check('欢迎页视觉红线：装饰线稿对比度提升、暗色低眩光、无花瓣/微尘/CRT 覆盖层', () => {
+  const { LIGHT_TOKENS, DARK_TOKENS } = themeTokensMod
+  assert.ok(LIGHT_TOKENS['--xl-line-art'].includes('0.22') && LIGHT_TOKENS['--xl-line-art-2'].includes('0.24'),
+    '亮色涟漪/星瞳线稿透明度提升到 0.22/0.24，DSH 实机上清晰可见')
+  assert.ok(DARK_TOKENS['--xl-line-art'].includes('0.15') && DARK_TOKENS['--xl-line-art-2'].includes('0.20'),
+    '暗色蓝图星轨透明度提升到 0.15/0.20，低眩光但可辨')
+  const decoMarkup = themeRuntimeMod.buildDecoMarkup()
+  assert.ok(decoMarkup.includes('rgba(124, 178, 242, 0.14)') && decoMarkup.includes('rgba(124, 178, 242, 0.17)'),
+    '暗色装饰圆环使用提升后的 0.14/0.17 对比度')
+  const css = themeCssMod.buildThemeCss()
+  const welcomeCss = css.slice(0, css.indexOf('/* ── Scoped Transition Overlays'))
+  assert.equal(/CRT/i.test(css), false, '暗色欢迎页不得加 CRT 覆盖层')
+  assert.equal(/scanline/i.test(welcomeCss), false, '欢迎页静态样式不得加覆盖正文/代码的扫描线（暗色扫描线只允许出现在转场画布）')
+  assert.equal(/repeating-linear-gradient/i.test(welcomeCss), false, '欢迎页静态样式不得用重复条纹伪装扫描线')
+  assert.equal(/petal|dust/i.test(css), false, '欢迎页静态样式不得引入花瓣/微尘')
+})
+
+check('星盘五级转速：严格满足 六角星(逆) > 太阳(顺) > 大新月(顺) > 珠串(顺) > 小新月(顺)', () => {
+  const { computeAstrolabeAngles } = themeRuntimeMod
+  const a1 = computeAstrolabeAngles(1)
+  const wStar6 = Math.abs(a1.star6Deg)
+  const wSun = Math.abs(a1.sunDeg)
+  const wBig = Math.abs(a1.bigCrescentDeg)
+  const wBeads = Math.abs((a1.beadsRad * 180) / Math.PI)
+  const wSmall = Math.abs(a1.smallCrescentDeg)
+
+  assert.ok(a1.star6Deg < 0, '六角星应为逆时针（负角度）')
+  assert.ok(a1.sunDeg > 0 && a1.bigCrescentDeg > 0 && a1.beadsRad > 0 && a1.smallCrescentDeg > 0, '其余四部位应为顺时针')
+  assert.ok(wStar6 > wSun && wSun > wBig && wBig > wBeads && wBeads > wSmall,
+    `转速梯次不符：${wStar6} > ${wSun} > ${wBig} > ${wBeads} > ${wSmall}`)
+
+  // 非法输入兜底（不能产出 NaN 污染 transform）
+  const bad = computeAstrolabeAngles(NaN)
+  assert.equal(bad.sunDeg, 0)
+  assert.equal(bad.star6Deg, 0)
+})
+
+check('主题素材：5 张《如我所书》分层 PNG 均存在且为合法 PNG 文件', () => {
+  const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  for (const file of themeHostMod.ALLOWED_ASSETS) {
+    const buf = readFileSync(new URL(`../packages/pet-theme/assets/${file}`, import.meta.url))
+    assert.ok(buf.length > 1000, `${file} 体积异常过小`)
+    assert.ok(buf.subarray(0, 8).equals(PNG_MAGIC), `${file} 不是合法 PNG 头`)
+  }
+})
+
+await checkAsync('主题 Host 插件：exact 路由往返、405 方法校验、PNG 静态输出与非阻塞 index-inject', async () => {
+  assert.deepEqual(themeHostMod.inject, ['webServer'])
+  const routes = new Map()
+  const auths = new Map()
+  const events = new Map()
+  const disposers = []
+  const mockCtx = {
+    webServer: {
+      register(spec) {
+        assert.equal(spec.kind, 'exact', `路由 ${spec.path} 必须用 kind:'exact'`)
+        assert.equal(typeof spec.handler, 'function', `路由 ${spec.path} 必须提供 handler`)
+        assert.equal(typeof spec.auth, 'function', `路由 ${spec.path} 必须带 auth 规则`)
+        routes.set(spec.path, spec.handler)
+        auths.set(spec.path, spec.auth)
+        return () => routes.delete(spec.path)
+      },
+    },
+    effect(fn) {
+      const d = fn()
+      if (typeof d === 'function') disposers.push(d)
+    },
+    on(ev, fn) {
+      assert.ok(!ev.startsWith('tools/'), `绝不允许订阅 waterfall 事件 ${ev}`)
+      events.set(ev, fn)
+    },
+  }
+
+  themeHostMod.apply(mockCtx, { pathPrefix: '/xilian-theme' })
+  assert.equal(routes.size, 8 + themeHostMod.ALLOWED_ASSETS.length + themeHostMod.SPLASH_ASSETS.length,
+    '应注册 health/diag/theme.css/runtime.js/splash.js/splash-engine.js/splash-dark-engine.js/splash-worker.js + 5 张封面 PNG + 1 张开屏 WebP 共 14 条 exact 路由')
+  assert.ok(routes.has('/xilian-theme/splash-engine.js') && routes.has('/xilian-theme/splash-dark-engine.js') && routes.has('/xilian-theme/splash-worker.js'),
+    '必须注册 /splash-engine.js、/splash-dark-engine.js 与 /splash-worker.js exact 路由以支撑双模 OffscreenCanvas Worker')
+  for (const [path, auth] of auths) {
+    assert.equal(auth({ socket: { remoteAddress: '127.0.0.1' } }), 'anonymous', `${path} 的 loopback 必须放行`)
+    assert.equal(auth({ socket: { remoteAddress: '10.0.0.2' } }), 'required', `${path} 的非 loopback 不能放行`)
+  }
+
+  // 真实 HTTP 往返验证（用独立临时 server 驱动路由表）
+  const srv = http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://127.0.0.1')
+    const h = routes.get(u.pathname)
+    if (!h) { res.writeHead(404); res.end('not-found'); return }
+    h(req, res)
+  })
+  const port = await listenOnce(srv)
+  try {
+    const rHealth = await fetch(`http://127.0.0.1:${port}/xilian-theme/health`)
+    assert.equal(rHealth.status, 200)
+    const j = await rHealth.json()
+    assert.equal(j.ok, true)
+    assert.equal(j.code, themeHostMod.CODE_REVISION)
+    assert.equal(j.assets.length, 5)
+
+    const rDel = await fetch(`http://127.0.0.1:${port}/xilian-theme/health`, { method: 'DELETE' })
+    assert.equal(rDel.status, 405, '非 GET/HEAD 必须返回 405')
+
+    const rCss = await fetch(`http://127.0.0.1:${port}/xilian-theme/theme.css`)
+    assert.equal(rCss.status, 200)
+    assert.ok((await rCss.text()).includes('--dsw-alias-bg-base'))
+
+    const rPng = await fetch(`http://127.0.0.1:${port}/xilian-theme/assets/cover-base.png`)
+    assert.equal(rPng.status, 200)
+    const pngBytes = Buffer.from(await rPng.arrayBuffer())
+    assert.equal(pngBytes[0], 0x89)
+    assert.equal(pngBytes[1], 0x50)
+  } finally {
+    srv.close()
+  }
+
+  // webserver/index-inject 只能追加标准 IndexInjection，不能覆盖已有项
+  const table = [{ kind: 'style', text: '/* existing */' }]
+  events.get('webserver/index-inject')(table)
+  assert.equal(table.length, 3, '应在保留原项的基础上追加 2 条注入')
+  assert.equal(table[0].text, '/* existing */', '不得破坏已有注入项')
+  assert.equal(table[1].kind, 'style')
+  assert.ok(table[1].text.includes('--dsw-alias-bg-base'))
+  assert.equal(table[2].kind, 'script')
+  assert.equal(table[2].placement, 'body')
+  assert.ok(table[2].text.includes('/xilian-theme/runtime.js'))
+  assert.ok(table[2].text.includes('window.__XILIAN_THEME_CONFIG__ ='), '引导脚本必须把归一化配置挂到全局，供 Client 在空 ref 配置下兜底')
+  assert.ok(table[2].text.includes('pathPrefix'), '全局配置必须带 pathPrefix（自定义前缀时素材/诊断路由才能对齐）')
+  assert.ok(table[2].text.includes('window.__XILIAN_THEME_MANUAL__ = true'), '引导脚本必须声明 manual，避免 runtime import 自动挂载一份重复实例')
+
+  // 卸载清理
+  for (const d of disposers) d()
+  assert.equal(routes.size, 0, 'effect dispose 必须清掉全部路由')
+})
+
+check('主题 Client 与运行时：overrideTokens 注册、明暗检测、reduced-motion 降级与完整卸载清理', () => {
+  const { detectThemeMode, mountXilianThemeRuntime } = themeRuntimeMod
+
+  // 构造最小 DOM mock 验证真实挂载与清理行为
+  const makeNode = (tag) => ({
+    tag, className: '', innerHTML: '', textContent: '', width: 0, height: 0,
+    dataset: {}, style: {}, attrs: new Map(), removed: false, children: [], parentNode: null,
+    setAttribute(k, v) { this.attrs.set(k, String(v)) },
+    hasAttribute(k) { return this.attrs.has(k) },
+    removeAttribute(k) { this.attrs.delete(k) },
+    appendChild(child) { this.children.push(child); child.parentNode = this; return child },
+    removeChild(child) {
+      const i = this.children.indexOf(child)
+      if (i >= 0) this.children.splice(i, 1)
+      child.parentNode = null
+      return child
+    },
+    remove() {
+      this.removed = true
+      if (this.parentNode) {
+        this.parentNode.removeChild(this)
+        this.parentNode = null
+      }
+    },
+    getContext: () => new Proxy({}, { get: () => () => {} }),
+  })
+  const appended = []
+  const body = makeNode('body')
+  body.appendChild = (el) => { appended.push(el); return el }
+  const doc = { body, createElement: (t) => makeNode(t) }
+  const win = {
+    innerWidth: 800, innerHeight: 600, devicePixelRatio: 1,
+    matchMedia: () => ({ matches: false }),
+    requestAnimationFrame: () => 42,
+    cancelAnimationFrame: () => {},
+  }
+
+  assert.equal(detectThemeMode(doc), 'light')
+  body.setAttribute('data-ds-dark-theme', '')
+  assert.equal(detectThemeMode(doc), 'dark')
+
+  const rt = mountXilianThemeRuntime({ document: doc, window: win })
+  assert.equal(appended.length, 2, '启用装饰时应挂载 deco + 唯一的 scoped 转场容器两个顶层节点')
+  const scope = appended.find((el) => el.className === 'xl-transition-scope')
+  assert.ok(scope, '转场必须收束在 .xl-transition-scope 中')
+  assert.deepEqual(scope.children.map((el) => el.className), ['xl-transition-veil', 'xl-transition-mist', 'xl-transition-canvas'],
+    'veil/mist/canvas 必须全部挂在 scoped 容器内部')
+  assert.equal(rt.triggerTransition(), true, '正常动效模式应成功启动转场')
+  rt.dispose()
+  assert.ok(appended.every((el) => el.removed), 'dispose() 必须移除全部已挂载节点')
+
+  // prefers-reduced-motion 降级：立即执行 onMidpoint，不启 RAF
+  let midCalled = false
+  let rafCalled = false
+  const rtReduced = mountXilianThemeRuntime({
+    document: doc,
+    window: { ...win, matchMedia: () => ({ matches: true }), requestAnimationFrame: () => { rafCalled = true; return 1 } },
+  })
+  assert.equal(rtReduced.triggerTransition(() => { midCalled = true }), false)
+  assert.equal(midCalled, true, 'reduced-motion 下必须立即执行回调切换视图')
+  assert.equal(rafCalled, false, 'reduced-motion 下不得启动 RAF 动画')
+  rtReduced.dispose()
+
+  // Client.js 必须通过 DSH 浏览器规范的 window.__ModuleLoader__.load 注册 @local/xilian-pet-theme
+  const clientCode = readFileSync(new URL('../packages/pet-theme/client.js', import.meta.url), 'utf8')
+  let loadedSpec = null
+  const sandboxWin = {
+    __ModuleLoader__: {
+      load(spec) { loadedSpec = spec },
+    },
+  }
+  vmMod.runInNewContext(clientCode, { window: sandboxWin, console })
+  assert.ok(loadedSpec && loadedSpec.id === '@local/xilian-pet-theme', 'client.js 必须通过 window.__ModuleLoader__.load 注册 @local/xilian-pet-theme')
+  assert.equal(typeof loadedSpec.factory, 'function')
+  const clientExports = loadedSpec.factory(() => ({}))
+  assert.deepEqual(Array.from(clientExports.inject), ['theme', 'slots'], 'client 必须同时注入 theme 与 slots')
+  assert.equal(typeof clientExports.createBookLayer, 'function', 'client 必须导出插槽层工厂（便于自检与 HMR 复用）')
+
+  let overridden = null
+  let tokenDisposed = false
+  const clientDisposers = []
+  clientExports.apply({
+    theme: {
+      overrideTokens(source, map) {
+        assert.equal(source, '@local/xilian-pet-theme', 'overrideTokens 第一参数必须是包名 source')
+        assert.equal(typeof map, 'object', 'overrideTokens 第二参数必须是 token 映射对象')
+        overridden = map
+        return () => { tokenDisposed = true }
+      },
+    },
+    effect(fn) {
+      const d = fn()
+      if (typeof d === 'function') clientDisposers.push(d)
+    },
+  })
+  assert.ok(overridden && '--dsw-alias-bg-base' in overridden, 'client.apply 必须向 ctx.theme.overrideTokens 注册双模 token')
+  for (const d of clientDisposers) d()
+  assert.equal(tokenDisposed, true, '卸载 client 插件时必须清理 overrideTokens')
+})
+
+check('侧边栏玻璃/渐变：13 个 --dsw-specific-sidebar-* 亮暗齐备，fill 保持纯色（AppFrame 会 color-mix）', () => {
+  const { LIGHT_TOKENS, DARK_TOKENS, SIDEBAR_TOKENS, buildOverrideTokenMap } = themeTokensMod
+  assert.equal(SIDEBAR_TOKENS.length, 13, '宿主样式表实际消费 13 个侧栏变量，少一个就是假补齐')
+
+  for (const key of SIDEBAR_TOKENS) {
+    assert.equal(typeof LIGHT_TOKENS[key], 'string', `亮色缺 ${key}`)
+    assert.equal(typeof DARK_TOKENS[key], 'string', `暗色缺 ${key}`)
+    assert.ok(LIGHT_TOKENS[key].trim().length > 0, `亮色 ${key} 不能为空`)
+    assert.ok(DARK_TOKENS[key].trim().length > 0, `暗色 ${key} 不能为空`)
+    assert.notEqual(LIGHT_TOKENS[key], DARK_TOKENS[key], `${key} 亮/暗必须不同色`)
+  }
+
+  // AppFrame 里写的是 color-mix(in srgb, var(--dsw-specific-sidebar-fill) 90%, transparent)，
+  // 所以 fill 一旦写成渐变，整条侧栏底色会直接失效。
+  for (const tokens of [LIGHT_TOKENS, DARK_TOKENS]) {
+    assert.equal(/gradient/i.test(tokens['--dsw-specific-sidebar-fill']), false,
+      '--dsw-specific-sidebar-fill 必须是纯色（会被 color-mix 消费）')
+    assert.ok(/^(#[0-9a-f]{3,8}|rgba?\()/i.test(tokens['--dsw-specific-sidebar-fill']),
+      '--dsw-specific-sidebar-fill 必须是合法颜色')
+
+    // 玻璃层必须是半透明，否则"玻璃感"只是纯色块
+    for (const key of [
+      '--dsw-specific-sidebar-glass-fill',
+      '--dsw-specific-sidebar-glass-hover',
+      '--dsw-specific-sidebar-glass-collapsed-fill',
+      '--dsw-specific-sidebar-glass-collapsed-hover',
+    ]) {
+      assert.ok(/^rgba\(/i.test(tokens[key]) && /,\s*0?\.\d+\s*\)$/.test(tokens[key]),
+        `${key} 必须是带 alpha 的半透明玻璃值（实际 ${tokens[key]}）`)
+    }
+
+    // wash 层会被塞进 linear-gradient(...)，必须是「同色 + 透明收尾」的一对
+    for (const [solidKey, clearKey] of [
+      ['--dsw-specific-sidebar-wash-top', '--dsw-specific-sidebar-wash-top-clear'],
+      ['--dsw-specific-sidebar-wash-bottom', '--dsw-specific-sidebar-wash-bottom-clear'],
+    ]) {
+      const solid = tokens[solidKey]
+      const clear = tokens[clearKey]
+      assert.ok(/^rgba\(/i.test(solid), `${solidKey} 必须是 rgba`)
+      assert.equal(clear.slice(0, clear.lastIndexOf(',')), solid.slice(0, solid.lastIndexOf(',')),
+        `${clearKey} 必须与 ${solidKey} 同色，只把 alpha 归零`)
+      assert.ok(/,\s*0\s*\)$/.test(clear), `${clearKey} 的 alpha 必须为 0`)
+    }
+
+    // 渐变 token：tint（玻璃罩光）与 nav-item-active（选中态）要真的是渐变
+    assert.ok(/gradient/i.test(tokens['--dsw-specific-sidebar-tint']), '--dsw-specific-sidebar-tint 应是渐变罩层')
+    assert.ok(/gradient/i.test(tokens['--dsw-specific-sidebar-nav-item-active']), '--dsw-specific-sidebar-nav-item-active 应是渐变选中态')
+    assert.equal(/gradient/i.test(tokens['--dsw-specific-sidebar-right-flash']), false,
+      '--dsw-specific-sidebar-right-flash 会被当颜色赋给 --sidebar-right-flash-color，不能是渐变')
+  }
+
+  const map = buildOverrideTokenMap()
+  for (const key of SIDEBAR_TOKENS) {
+    assert.ok(key in map, `${key} 必须进入 overrideTokens 覆盖表`)
+    assert.equal(map[key].light, LIGHT_TOKENS[key])
+    assert.equal(map[key].dark, DARK_TOKENS[key])
+  }
+})
+
+check('《如我所书》分层树：5 张 PNG + 2 张画布 + 双层对开内页，素材全部指向主题路由', () => {
+  const { buildBookStageTree, BOOK_ASSET_FILES } = themeRuntimeMod
+  const tree = buildBookStageTree('http://127.0.0.1:51770/xilian-theme/assets/')
+
+  const images = []
+  const canvases = []
+  const nodes = []
+  const walk = (node) => {
+    nodes.push(node)
+    if (node.tag === 'img') images.push(node)
+    if (node.tag === 'canvas') canvases.push(node)
+    for (const child of node.children ?? []) walk(child)
+  }
+  walk(tree)
+
+  assert.equal(tree.className, 'xl-book-stage')
+  assert.equal(tree.attrs['aria-hidden'], 'true', '整棵书页树必须是 aria-hidden（纯装饰）')
+  assert.equal(images.length, 5, '封面上应该有 5 张分层 PNG')
+  assert.equal(canvases.length, 2, '需要珠串画布 + 星芒画布')
+
+  const baseUrl = 'http://127.0.0.1:51770/xilian-theme/assets'
+  const srcs = images.map((img) => img.attrs.src)
+  for (const file of Object.values(BOOK_ASSET_FILES)) {
+    assert.ok(srcs.includes(`${baseUrl}/${file}`), `缺少素材 ${file}（实际 ${srcs.join(', ')}）`)
+    // 同时锚到磁盘：素材表里的文件名必须真的存在，否则线上就是 5 个 404
+    assert.doesNotThrow(() => readFileSync(new URL(`../packages/pet-theme/assets/${file}`, import.meta.url)),
+      `BOOK_ASSET_FILES 指向了不存在的素材 ${file}`)
+  }
+  assert.equal(new Set(srcs).size, 5, '5 张素材不能重复引用')
+  assert.equal(images.find((img) => img.role === 'img').attrs.alt, '如我所书')
+  for (const img of images) assert.equal(img.attrs.draggable, 'false', '封面分层必须禁拖拽')
+
+  // 每个节点都必须在 .xl- 命名空间里（禁用/卸载时零残留）
+  for (const node of nodes) {
+    if (node.className) assert.ok(node.className.split(/\s+/).every((c) => c.startsWith('xl-')),
+      `书页节点必须用 xl- 前缀命名空间：${node.className}`)
+  }
+  // 翻开后的对开内页：页徽 + 4 条装饰行 + 书脊辉光
+  const backPages = nodes.find((n) => n.className === 'xl-book-back-pages')
+  assert.ok(backPages, '缺少翻开后的底页')
+  const lineHost = nodes.find((n) => n.className === 'xl-page-lines')
+  assert.equal(lineHost.children.length, 4, '底页应有 4 条装饰行')
+  assert.ok(nodes.some((n) => n.className === 'xl-page-emblem' && n.text === '✦'), '底页缺页徽')
+  assert.ok(nodes.some((n) => n.className === 'xl-inner-cover-frame'), '缺封二内框')
+
+  // 默认路由兜底（Host 注入脚本没传 assetBase 时也要能取到素材）
+  const fallbackTree = buildBookStageTree(undefined)
+  const fallbackImgs = []
+  const walkFallback = (node) => {
+    if (node.tag === 'img') fallbackImgs.push(node)
+    for (const child of node.children ?? []) walkFallback(child)
+  }
+  walkFallback(fallbackTree)
+  for (const img of fallbackImgs) assert.ok(img.attrs.src.startsWith('/xilian-theme/assets/'), '默认素材根必须是 /xilian-theme/assets')
+})
+
+check('开书转场时间轴：亮色樱吹雪 / 暗色蓝光矩阵的关键帧、相位顺序与 100% 收尾', () => {
+  const { TRANSITION_TIMELINE, computeTransitionFrame } = themeRuntimeMod
+
+  assert.equal(TRANSITION_TIMELINE.light.overlay, 'sakura')
+  assert.equal(TRANSITION_TIMELINE.dark.overlay, 'matrix')
+  for (const mode of ['light', 'dark']) {
+    const tl = TRANSITION_TIMELINE[mode]
+    assert.ok(tl.overlayStartMs > 0, `${mode} 的覆盖层要晚于书页翻开（先开书再扫屏）`)
+    assert.ok(tl.overlayStartMs < tl.swapAtMs && tl.swapAtMs < tl.endMs, `${mode} 时间轴必须 覆盖层→幕中切换→收尾`)
+    assert.equal(tl.durationMs, tl.endMs - tl.overlayStartMs, `${mode} durationMs 必须等于覆盖层自身时长`)
+  }
+  assert.ok(TRANSITION_TIMELINE.dark.swapAtMs < TRANSITION_TIMELINE.light.swapAtMs,
+    '暗色蓝光矩阵应比亮色樱吹雪更快盖住屏幕')
+
+  // 亮色：淡入 → 保持 → 淡出 → 归零
+  const light0 = computeTransitionFrame('light', 0)
+  assert.equal(light0.phase, 'fade-in')
+  assert.equal(light0.mistOpacity, 0)
+  const lightMid = computeTransitionFrame('light', 390)
+  assert.ok(lightMid.mistOpacity > 0 && lightMid.mistOpacity < 0.92, '淡入中段必须在 0~0.92 之间')
+  assert.equal(computeTransitionFrame('light', 780).mistOpacity, 0.92, '780ms 时迷雾应到顶')
+  assert.equal(computeTransitionFrame('light', 1000).phase, 'hold', '1.02s 前应保持满雾')
+  assert.equal(computeTransitionFrame('light', 1000).mistOpacity, 0.92)
+  const lightFade = computeTransitionFrame('light', 1500)
+  assert.equal(lightFade.phase, 'fade-out')
+  assert.ok(lightFade.mistOpacity < 0.92, '淡出阶段必须下降')
+  const lightDone = computeTransitionFrame('light', 1850)
+  assert.equal(lightDone.done, true)
+  assert.equal(lightDone.phase, 'idle')
+  assert.equal(lightDone.mistOpacity, 0)
+
+  // 单调性：淡入段迷雾不回落
+  let previous = -1
+  for (let ms = 0; ms < 780; ms += 26) {
+    const value = computeTransitionFrame('light', ms).mistOpacity
+    assert.ok(value >= previous, `淡入段迷雾必须单调不减（${ms}ms: ${value} < ${previous}）`)
+    previous = value
+  }
+
+  // 暗色：封屏 → 全封闭 → 揭开 → 归零
+  assert.equal(computeTransitionFrame('dark', 0).phase, 'sealing')
+  assert.equal(computeTransitionFrame('dark', 0).scanline, 0)
+  assert.ok(computeTransitionFrame('dark', 240).scanline > 0.4, '240ms 扫描线应已过半')
+  assert.equal(computeTransitionFrame('dark', 480).scanline, 1)
+  assert.equal(computeTransitionFrame('dark', 500).phase, 'sealed')
+  assert.equal(computeTransitionFrame('dark', 500).sealed, true)
+  assert.equal(computeTransitionFrame('dark', 700).phase, 'revealing')
+  assert.ok(computeTransitionFrame('dark', 700).strength < 0.9, '揭开阶段余光要衰减')
+  assert.equal(computeTransitionFrame('dark', 1120).done, true)
+  assert.equal(computeTransitionFrame('dark', 240).mistOpacity, 0, '暗色不走迷雾，走扫描线裁切')
+
+  // 非法/越界输入兜底
+  assert.equal(computeTransitionFrame('nope', 100).overlay, 'sakura', '未知模式回退亮色')
+  assert.equal(computeTransitionFrame('light', -50).done, true)
+  assert.equal(computeTransitionFrame('light', NaN).done, true)
+})
+
+/** 供主题自检用的最小 DOM：记录 class/子节点/样式，画布 2D 上下文记录调用名。 */
+function makeThemeDom() {
+  const makeCtx = () => {
+    const calls = []
+    const api = {
+      calls,
+      createRadialGradient: () => { calls.push('createRadialGradient'); return { addColorStop: () => {} } },
+      createLinearGradient: () => { calls.push('createLinearGradient'); return { addColorStop: () => {} } },
+      measureText: () => ({ width: 10 }),
+    }
+    return new Proxy(api, {
+      get(target, prop) {
+        if (prop in target) return target[prop]
+        return (...args) => {
+          calls.push(String(prop))
+          void args
+          return undefined
+        }
+      },
+      set(target, prop, value) {
+        target[prop] = value
+        return true
+      },
+    })
+  }
+  const makeNode = (tag) => {
+    const classes = new Set()
+    const el = {
+      tag,
+      textContent: '',
+      innerHTML: '',
+      width: 0,
+      height: 0,
+      clientWidth: 300,
+      clientHeight: 420,
+      dataset: {},
+      attrs: new Map(),
+      children: [],
+      parentNode: null,
+      removed: false,
+      listeners: {},
+      className: '',
+      style: {
+        props: {},
+        setProperty(name, value) {
+          this.props[name] = value
+        },
+        getPropertyValue(name) {
+          return this.props[name]
+        },
+      },
+    }
+    el.classList = {
+      add: (c) => classes.add(c),
+      remove: (c) => classes.delete(c),
+      contains: (c) => classes.has(c),
+      get value() {
+        return [...classes].join(' ')
+      },
+    }
+    el.setAttribute = (k, v) => el.attrs.set(k, String(v))
+    el.getAttribute = (k) => (el.attrs.has(k) ? el.attrs.get(k) : null)
+    el.hasAttribute = (k) => el.attrs.has(k)
+    el.removeAttribute = (k) => el.attrs.delete(k)
+    el.appendChild = (child) => {
+      el.children.push(child)
+      child.parentNode = el
+      return child
+    }
+    el.removeChild = (child) => {
+      el.children = el.children.filter((c) => c !== child)
+      child.parentNode = null
+    }
+    el.remove = () => {
+      el.removed = true
+      if (el.parentNode) el.parentNode.removeChild(el)
+    }
+    el.addEventListener = (type, fn) => {
+      el.listeners[type] = el.listeners[type] || []
+      el.listeners[type].push(fn)
+    }
+    el.removeEventListener = (type, fn) => {
+      el.listeners[type] = (el.listeners[type] || []).filter((f) => f !== fn)
+    }
+    el.getContext = () => (el.ctx ??= makeCtx())
+    el.getBoundingClientRect = () => ({ x: 0, y: 0, left: 0, top: 0, width: 300, height: 420, right: 300, bottom: 420 })
+    return el
+  }
+  const body = makeNode('body')
+  const doc = { body, createElement: (tag) => makeNode(tag) }
+  const listeners = {}
+  doc.addEventListener = (type, fn) => {
+    listeners[type] = listeners[type] || []
+    listeners[type].push(fn)
+  }
+  doc.removeEventListener = (type, fn) => {
+    listeners[type] = (listeners[type] || []).filter((f) => f !== fn)
+  }
+  doc.emit = (type, event) => {
+    for (const fn of listeners[type] || []) fn(event)
+  }
+  doc.listenerCount = (type) => (listeners[type] || []).length
+  return { doc, body, makeNode }
+}
+
+function findTransitionEl(body, className, last = false) {
+  const scopes = body.children.filter((el) => el.className === 'xl-transition-scope')
+  const scope = last ? scopes[scopes.length - 1] : scopes[0]
+  if (!scope || !scope.children) return null
+  return scope.children.find((el) => el.className === className) || null
+}
+
+check('书页挂载：可见性驱动 RAF、翻书类切换、跨宿主搬运与卸载清理', () => {
+  const { mountBookStage } = themeRuntimeMod
+  const { doc, makeNode } = makeThemeDom()
+  const frames = []
+  const win = {
+    devicePixelRatio: 2,
+    matchMedia: () => ({ matches: false }),
+    requestAnimationFrame: (cb) => {
+      frames.push(cb)
+      return frames.length
+    },
+    cancelAnimationFrame: () => {
+      frames.length = 0
+    },
+  }
+  const host = makeNode('div')
+  const stage = mountBookStage(host, { document: doc, window: win, assetBase: '/xilian-theme/assets' })
+  assert.ok(stage.el, '应生成书页根节点')
+  assert.equal(host.children[0], stage.el, '书页必须挂进传入的宿主（插槽层 host）')
+  for (const role of ['rig', 'card', 'hinge', 'img', 'beads', 'fx', 'glare', 'shadow', 'sun', 'bigCrescent', 'smallCrescent', 'star6']) {
+    assert.ok(stage.refs[role], `缺失角色节点 ${role}`)
+  }
+  const glareMask = String(stage.refs.glare.style.props['mask-image'] || stage.refs.glare.style.props['-webkit-mask-image'] || '')
+  assert.ok(glareMask.includes('cover-base.png'), '高光必须按封面底图轮廓裁切（mask-image 指向 cover-base.png）')
+
+  // 不可见时不跑 RAF
+  assert.equal(frames.length, 0)
+  stage.setVisible(true)
+  assert.equal(frames.length, 1, '可见后应立刻申请一帧')
+  assert.equal(stage.visible, true)
+  // 首帧必须同步画好（窗口被最小化/遮挡时 rAF 暂停，也不能停在空白默认帧）
+  assert.ok(/rotate\(/.test(stage.refs.sun.style.props.transform), 'setVisible(true) 必须同步写入星盘首帧')
+  assert.ok(/rotateY\(/.test(stage.refs.card.style.props.transform), 'setVisible(true) 必须同步写入卡片 3D 姿态')
+  assert.ok(stage.refs.beads.width > 0 && stage.refs.fx.width > 0, 'setVisible(true) 必须同步设定画布像素尺寸')
+  // 手动泵一帧：星盘四个分层要真的被写入旋转 transform，画布要真的画东西
+  const first = frames.pop()
+  first(2600)
+  const canvas = stage.refs.beads
+  assert.ok(canvas.width > 0 && canvas.height > 0, '珠串画布必须同步像素尺寸')
+  assert.equal(canvas.width, 600, 'dpr=2 时画布宽应为 CSS 宽 ×2')
+  const sunTransform = stage.refs.sun.style.props.transform
+  assert.ok(/rotate\(/.test(sunTransform), '泵帧后太阳分层必须有旋转')
+  const beadsCalls = stage.refs.beads.ctx.calls
+  assert.ok(beadsCalls.filter((c) => c === 'arc').length > 0, '珠串画布必须真的绘制圆弧')
+  assert.ok(stage.refs.fx.ctx.calls.filter((c) => c === 'fillRect' || c === 'fill').length > 0, '星芒画布必须真的绘制光效')
+  assert.ok(/rotateY\(/.test(stage.refs.card.style.props.transform), '卡片必须写入 3D 视差 transform')
+  assert.equal(stage.refs.shadow.style.props.opacity !== undefined, true, '地面投影必须写入不透明度')
+
+  // 视差：书页 pointer-events:none，所以监听在 document 上并按矩形判定范围
+  const yawOf = () => Number(/rotateY\((-?[\d.]+)deg\)/.exec(stage.refs.card.style.props.transform)[1])
+  doc.emit('pointermove', { clientX: 260, clientY: 210 })
+  const tiltFrame = frames.pop()
+  tiltFrame(2800)
+  const tiltedYaw = yawOf()
+  assert.ok(tiltedYaw > 0.2, `指针落在书页右侧时必须有 yaw（实际 ${tiltedYaw}）`)
+  doc.emit('pointermove', { clientX: 5000, clientY: 5000 })
+  for (let i = 0; i < 40; i++) {
+    const next = frames.pop()
+    if (!next) break
+    next(3000 + i * 16)
+  }
+  assert.ok(Math.abs(yawOf()) < Math.abs(tiltedYaw) * 0.5, '指针移出书页范围后视差必须衰减回正')
+
+  // 翻书类切换
+  stage.playOpen()
+  assert.equal(stage.isOpening(), true)
+  assert.equal(stage.refs.card.classList.contains('xl-is-opening'), true, '翻书时卡片要加 xl-is-opening')
+  stage.closeCover()
+  assert.equal(stage.refs.card.classList.contains('xl-is-opening'), false, '收尾必须把翻书类摘掉')
+
+  // 跨宿主搬运（转场时搬到 body 浮层，结束后搬回插槽宿主）
+  const floating = makeNode('div')
+  stage.moveTo(floating)
+  assert.equal(floating.children.includes(stage.el), true, '必须能搬到转场浮层')
+  assert.equal(stage.el.parentNode, floating)
+  stage.moveTo(host)
+  assert.equal(stage.el.parentNode, host, '必须能搬回插槽宿主')
+
+  // 不可见后停止 RAF
+  stage.setVisible(false)
+  assert.equal(frames.length, 0, '隐藏后不应继续申请帧')
+  assert.equal(stage.visible, false)
+
+  stage.dispose()
+  assert.equal(stage.el.removed, true, 'dispose() 必须移除已插入的书页节点')
+  assert.equal(doc.listenerCount('pointermove'), 0, 'dispose() 必须摘掉 document 上的指针监听')
+})
+
+check('悬浮姿态：呼吸幅度、视差阻尼收敛方向与投影区间（纯函数，不许有隐藏状态）', () => {
+  const { computeBookPose, buildBookShadowFilter, BOOK_MOTION } = themeRuntimeMod
+
+  const atZero = computeBookPose(0, null, { yaw: 0, pitch: 0 })
+  assert.equal(atZero.floatY, 0)
+  assert.ok(Math.abs(atZero.floatRoll - Math.sin(0.9) * BOOK_MOTION.floatRollDeg) < 1e-9)
+  const quarter = computeBookPose(BOOK_MOTION.floatPeriodSec / 4, null, { yaw: 0, pitch: 0 })
+  assert.ok(Math.abs(quarter.floatY + BOOK_MOTION.floatAmplitudePx) < 1e-9, 'T/4 应到最低点 -6.5px')
+  assert.ok(quarter.lift > 0.99, '最低点 lift 归一化应为 1')
+
+  // 视差：指针在右侧时 yaw 向正方向单调收敛，且永远不超过上限
+  let pose = { yaw: 0, pitch: 0 }
+  const yaws = []
+  for (let i = 0; i < 40; i++) {
+    const next = computeBookPose(1, { x: 0.85, y: 0 }, pose)
+    yaws.push(next.yaw)
+    pose = { yaw: next.yaw, pitch: next.pitch }
+  }
+  assert.ok(yaws.every((v, i) => i === 0 || v >= yaws[i - 1]), 'yaw 必须单调向目标收敛（阻尼）')
+  assert.ok(pose.yaw <= BOOK_MOTION.pointerYawDeg + 1e-9, 'yaw 不得超过 8.5°')
+  const expectedYaw = 0.85 * BOOK_MOTION.pointerYawDeg
+  assert.ok(pose.yaw > expectedYaw * 0.95, `40 帧后应贴住目标 ${expectedYaw}（实际 ${pose.yaw}）`)
+  assert.ok(pose.yaw < expectedYaw + 1e-9, '阻尼收敛不得越过目标')
+  assert.ok(Math.abs(pose.pitch) < 1e-9, '指针在水平中线时 pitch 应为 0')
+  assert.ok(computeBookPose(1, { x: 0, y: -1 }, { yaw: 0, pitch: 0 }).pitch > 0, '指针在书页上方时 pitch 应为正')
+  // 阻尼必须真的是「一帧走一点」：第一步只能吃掉 pointerEase 那一份差距
+  const firstStep = computeBookPose(1, { x: 0.85, y: 0 }, { yaw: 0, pitch: 0 }).yaw
+  assert.ok(Math.abs(firstStep - 0.85 * BOOK_MOTION.pointerYawDeg * BOOK_MOTION.pointerEase) < 1e-9,
+    `首帧应只走 ${BOOK_MOTION.pointerEase} 的差距（实际 ${firstStep}）`)
+  assert.ok(Math.abs(firstStep) < 0.85 * BOOK_MOTION.pointerYawDeg * 0.2, '首帧不能一步到位')
+  // 半个目标值至少要花这么多帧才达到（瞬时跟手就不叫阻尼了）
+  let steps = 0
+  let probe = 0
+  while (probe < 0.85 * BOOK_MOTION.pointerYawDeg * 0.5 && steps < 200) {
+    probe = computeBookPose(1, { x: 0.85, y: 0 }, { yaw: probe, pitch: 0 }).yaw
+    steps++
+  }
+  assert.ok(steps >= 5, `阻尼收敛不应瞬时完成（只花了 ${steps} 帧）`)
+
+  // 指针离开后回正
+  let relaxed = { yaw: BOOK_MOTION.pointerYawDeg, pitch: BOOK_MOTION.pointerPitchDeg }
+  for (let i = 0; i < 60; i++) {
+    const next = computeBookPose(2, null, relaxed)
+    relaxed = { yaw: next.yaw, pitch: next.pitch }
+  }
+  assert.ok(Math.abs(relaxed.yaw) < 0.2 && Math.abs(relaxed.pitch) < 0.2,
+    `指针离开后应基本回正到 0（实际 yaw=${relaxed.yaw}, pitch=${relaxed.pitch}）`)
+  assert.ok(Math.abs(relaxed.yaw) < BOOK_MOTION.pointerYawDeg * 0.03, '回正幅度应衰减到 3% 以内')
+
+  // 同一输入必须得到同一输出
+  assert.deepEqual(
+    computeBookPose(3.5, { x: 0.3, y: -0.2 }, { yaw: 1, pitch: -1 }),
+    computeBookPose(3.5, { x: 0.3, y: -0.2 }, { yaw: 1, pitch: -1 }),
+  )
+  // 非法输入兜底
+  const nan = computeBookPose(NaN, null, { yaw: 0, pitch: 0 })
+  assert.equal(nan.floatY, 0)
+  assert.equal(Object.is(nan.floatY, -0), false, '不能用 -0 污染 transform')
+
+  // 投影区间
+  for (const sample of [atZero, quarter, computeBookPose(2.6, { x: 0.9, y: 0.9 }, { yaw: 0, pitch: 0 })]) {
+    assert.ok(sample.shadowScaleX <= 1.04 && sample.shadowScaleX >= 0.92, '投影横向缩放应在 0.92~1.04')
+    assert.ok(sample.shadowOpacity <= 0.85 && sample.shadowOpacity >= 0.57, '投影不透明度应在 0.57~0.85')
+  }
+  const lightFilter = buildBookShadowFilter('light', atZero)
+  const darkFilter = buildBookShadowFilter('dark', atZero)
+  assert.ok(lightFilter.startsWith('drop-shadow(') && lightFilter.includes('rgba(72, 62, 116'))
+  assert.ok(darkFilter.includes('rgba(0, 0, 0, 0.62)') && darkFilter.includes('rgba(99, 158, 232'))
+  assert.notEqual(lightFilter, darkFilter, '亮/暗投影语言必须不同')
+})
+
+await checkAsync('转场编排：hero 离场时帷幕先落、书页搬到浮层、幕中回调准时、收尾复原', async () => {
+  const { TRANSITION_TIMELINE, mountXilianThemeRuntime } = themeRuntimeMod
+  const { doc, body, makeNode } = makeThemeDom()
+
+  // 假时钟：按注册顺序记录，runAll 按到期时间推进
+  const clockTasks = []
+  let clockSeq = 0
+  const clock = {
+    tasks: clockTasks,
+    setTimeout(fn, delay) {
+      const id = ++clockSeq
+      clockTasks.push({ id, fn, at: delay, fired: false })
+      return id
+    },
+    clearTimeout(id) {
+      const task = clockTasks.find((t) => t.id === id)
+      if (task) task.cancelled = true
+    },
+  }
+
+  const frames = []
+  const win = {
+    innerWidth: 900,
+    innerHeight: 700,
+    devicePixelRatio: 1,
+    matchMedia: () => ({ matches: false }),
+    requestAnimationFrame: (cb) => {
+      frames.push(cb)
+      return frames.length
+    },
+    cancelAnimationFrame: () => {
+      frames.length = 0
+    },
+  }
+
+  const host = makeNode('div')
+  const runtime = mountXilianThemeRuntime({ document: doc, window: win, scheduler: clock, assetBase: '/xilian-theme/assets' })
+  const stage = runtime.mountBook(host)
+  assert.equal(host.children.length, 1, '实例应能把书页挂进插槽宿主')
+  assert.equal(runtime.bookStage, stage)
+  stage.setVisible(true)
+
+  // 亮色：100ms 起迷雾、920ms 幕中切换、1950ms 收尾
+  const tl = TRANSITION_TIMELINE.light
+  frames.length = 0
+  let swapped = 0
+  // 模拟 React 在 hero 真→假时先藏起插槽书页，再触发转场
+  stage.setVisible(false)
+  const started = runtime.triggerTransition(() => {
+    swapped++
+  })
+  assert.equal(started, true, '首页离场应成功启动转场')
+  assert.equal(stage.visible, true, '转场期间浮层书页必须重新可见（星盘不能停在第一帧）')
+
+  const scope = body.children.find((el) => el.className === 'xl-transition-scope')
+  assert.ok(scope, '转场必须收束在 .xl-transition-scope 容器内')
+  const veil = scope.children.find((el) => el.className === 'xl-transition-veil')
+  const floatingHost = scope.children.find((el) => el.className === 'xl-transition-book-host')
+  assert.equal(veil.style.opacity, '1', '帷幕必须在 0ms 就落下（先盖住已渲染的新会话）')
+  assert.ok(floatingHost, '必须在 scoped 容器内创建转场书页浮层')
+  assert.equal(stage.el.parentNode, floatingHost, '转场期间书页必须搬到浮层（才能压在帷幕之上）')
+  assert.equal(stage.isOpening(), false, '搬运到浮层后的首拍必须保持合上态（CSS 3D 翻书 transition 的起始帧）')
+  assert.equal(floatingHost.style.display, 'flex', '转场浮层必须显示')
+  const openTask = clockTasks.find((t) => t.at === 16)
+  assert.ok(openTask, '必须用独立一拍（16ms）延后 playOpen，避免同 tick 加类跳过 transition')
+  assert.equal(swapped, 0, '幕中回调不能提前')
+
+  // 再点一次不应叠加
+  assert.equal(runtime.triggerTransition(() => {}), false, '转场进行中不得叠加第二次')
+
+  // 独立一拍之后才真正进入翻开态
+  openTask.fn()
+  assert.equal(stage.isOpening(), true, '跨帧后才应加上 xl-is-opening 开始 3D 翻书')
+
+  // 只跑到覆盖层开始那一刻（先清掉书页自身的星盘 RAF 帧，只看转场覆盖层的首帧）
+  frames.length = 0
+  const beforeOverlay = clockTasks.filter((t) => t.at === tl.overlayStartMs)
+  assert.equal(beforeOverlay.length, 1)
+  beforeOverlay[0].fired = true
+  beforeOverlay[0].fn()
+  assert.equal(swapped, 0)
+  assert.equal(frames.length, 1, '覆盖层开始后应申请第一帧')
+
+  // 泵帧：首帧只是定基线（elapsed 归零），之后按时间轴推进
+  const base = performance.now()
+  const warm = frames.pop()
+  warm(base)
+  const mist = scope.children.find((el) => el.className === 'xl-transition-mist')
+  assert.ok(Number(mist.style.opacity) >= 0, '首帧不得报错')
+  const frame1 = frames.pop()
+  frame1(base + 200)
+  const firstMist = Number(mist.style.opacity)
+  assert.ok(firstMist > 0 && firstMist < 0.92, `200ms 迷雾应在 0~0.92（实际 ${firstMist}）`)
+  const stormCanvas = scope.children.find((el) => el.className === 'xl-transition-canvas')
+  assert.ok(stormCanvas.ctx.calls.includes('drawImage'), '樱吹雪画布必须通过离屏花瓣精灵 drawImage 落笔')
+  assert.equal(stormCanvas.ctx.calls.includes('createLinearGradient'), false,
+    '花瓣精灵预绘后，每帧转场画布不得再循环 createLinearGradient')
+
+  const frame2 = frames.pop()
+  frame2(base + 900)
+  assert.ok(Number(mist.style.opacity) >= firstMist, '迷雾在淡入段不得回落')
+  assert.ok(runtime.transitionFrameCount >= 2, '转场必须真的跑了帧（诊断计数器）')
+  assert.ok(runtime.transitionElapsedMs >= 800, '转场帧时钟必须跟着泵入的时间戳走')
+
+  // 幕中回调：封幕完成时必须立刻收书并隐藏转场浮层，后续揭幕不得残留翻开的书
+  const swapTask = clockTasks.find((t) => t.at === tl.swapAtMs)
+  swapTask.fn()
+  assert.equal(swapped, 1, '幕中回调必须准时执行一次')
+  assert.equal(stage.isOpening(), false, 'swapAtMs 封幕时必须合上书页（closeCover）')
+  assert.equal(stage.visible, false, 'swapAtMs 必须停转/隐藏书页')
+  assert.equal(floatingHost.style.display, 'none', 'swapAtMs 必须隐藏 .xl-transition-book-host，揭幕时不能露出翻开的书')
+
+  // 收尾
+  const endTask = clockTasks.find((t) => t.at === tl.endMs)
+  const clearsBeforeEnd = stormCanvas.ctx.calls.filter((c) => c === 'clearRect').length
+  endTask.fn()
+  assert.equal(runtime.transitionActive, false, '收尾后转场必须结束')
+  assert.ok(stormCanvas.ctx.calls.filter((c) => c === 'clearRect').length > clearsBeforeEnd,
+    '收尾必须清掉画布上的最后一帧（否则会冻住花瓣/扫描线）')
+  assert.equal(veil.style.opacity, '0', '收尾必须撤走帷幕')
+  assert.equal(mist.style.opacity, '0', '收尾必须清掉迷雾')
+  assert.equal(stage.el.parentNode, host, '收尾必须把书页搬回插槽宿主')
+  assert.equal(stage.isOpening(), false, '收尾必须合上书页')
+  assert.equal(stage.visible, false, '收尾进入会话后书页必须停转并隐藏')
+  assert.equal(floatingHost.style.display, 'none', '收尾后转场浮层必须保持隐藏')
+  assert.equal(floatingHost.children.includes(stage.el), false, '收尾后转场浮层不得残留书页节点')
+
+  // 暗色：走蓝光矩阵而不是迷雾
+  body.setAttribute('data-ds-dark-theme', '')
+  const darkTasks = []
+  const darkClock = {
+    setTimeout(fn, delay) {
+      darkTasks.push({ fn, at: delay })
+      return darkTasks.length
+    },
+    clearTimeout() {},
+  }
+  const darkFrames = []
+  const darkWin = {
+    ...win,
+    requestAnimationFrame: (cb) => {
+      darkFrames.push(cb)
+      return darkFrames.length
+    },
+  }
+  const darkRuntime = mountXilianThemeRuntime({ document: doc, window: darkWin, scheduler: darkClock })
+  const darkStage = darkRuntime.mountBook(makeNode('div'))
+  darkStage.setVisible(true)
+  assert.equal(darkRuntime.triggerTransition(), true)
+  const darkOpenTask = darkTasks.find((t) => t.at === 16)
+  assert.ok(darkOpenTask, '暗色转场也必须延后一拍 playOpen')
+  darkOpenTask.fn()
+  assert.equal(darkStage.isOpening(), true, '暗色跨帧后进入翻开态')
+  const darkOverlayStart = darkTasks.find((t) => t.at === TRANSITION_TIMELINE.dark.overlayStartMs)
+  darkOverlayStart.fn()
+  const darkCanvas = findTransitionEl(body, 'xl-transition-canvas', true)
+  const darkFrame = darkFrames.pop()
+  darkFrame(performance.now() + 200)
+  assert.ok(darkCanvas.ctx.calls.includes('fillRect'), '暗色必须靠 fillRect 裁切出蓝光矩阵，而不是迷雾')
+  assert.ok(darkCanvas.ctx.calls.includes('createLinearGradient'), '暗色帷幕必须用渐变 + 细扫描线，而不是一整块纯色')
+  assert.ok(darkCanvas.ctx.calls.includes('fillText'), '暗色扫描波前必须绘制终端状态字（SYNCING/ONLINE）与数据块标签')
+  darkRuntime.dispose()
+
+  runtime.dispose()
+  assert.equal(veil.removed, true, 'dispose 必须移除帷幕节点')
+  assert.equal(stage.el.removed, true, 'dispose 必须移除书页节点')
+})
+
+check('Client 插槽接线：注册 conversation.hero.frame，且 hero 由真翻假才触发开书转场', () => {
+  const { makeNode } = makeThemeDom()
+  const clientCode = readFileSync(new URL('../packages/pet-theme/client.js', import.meta.url), 'utf8')
+  let spec = null
+  const sandboxWin = { __ModuleLoader__: { load(value) { spec = value } } }
+  vmMod.runInNewContext(clientCode, { window: sandboxWin, console })
+
+  // 迷你 hook 渲染器：保留同一组件实例的 hook 状态，模拟真实 React 的 ref / effect 顺序
+  function makeHookRenderer() {
+    const React = {
+      createElement(type, props, ...children) {
+        const node = { type, props: props || {}, children }
+        const ref = node.props.ref
+        if (ref && typeof ref === 'object') {
+          const hosted = makeNode('div')
+          hosted.className = node.props.className || ''
+          ref.current = hosted
+        }
+        return node
+      },
+    }
+    const hooks = []
+    let cursor = 0
+    React.useRef = (init) => {
+      const index = cursor++
+      if (!hooks[index]) hooks[index] = { current: init }
+      return hooks[index]
+    }
+    React.useLayoutEffect = (fn, deps) => {
+      const index = cursor++
+      const prev = hooks[index]
+      const changed = !prev || !deps || !prev.deps || deps.some((value, i) => value !== prev.deps[i])
+      if (changed) hooks[index] = { fn, deps }
+    }
+    const render = (Component, props) => {
+      cursor = 0
+      const tree = Component(props)
+      for (const hook of hooks) {
+        if (hook && hook.fn) {
+          hook.cleanup = hook.fn()
+          hook.fn = undefined
+        }
+      }
+      return tree
+    }
+    return { React, render }
+  }
+
+  // 没有 React 时（例如纯 Host 环境）不得崩，只是不注册插槽
+  const bareExports = spec.factory(() => ({}))
+  const bareSlotCalls = []
+  bareExports.apply({
+    theme: { overrideTokens: () => () => {} },
+    slots: {
+      inject: (key) => bareSlotCalls.push(key),
+      register: () => () => {},
+    },
+    effect: (fn) => fn(),
+  })
+  assert.equal(bareSlotCalls.length, 0, '拿不到 React 时不能硬注册插槽层')
+
+  const runtimeCalls = []
+  const stageStub = {
+    el: makeNode('div'),
+    setVisible: (value) => runtimeCalls.push(['visible', value]),
+    dispose: () => runtimeCalls.push(['dispose']),
+  }
+  sandboxWin.__XILIAN_THEME_INSTANCE__ = {
+    mountBook(host) {
+      runtimeCalls.push(['mountBook', host.className])
+      return stageStub
+    },
+    triggerTransition() {
+      runtimeCalls.push(['trigger'])
+      return true
+    },
+  }
+
+  const { React, render } = makeHookRenderer()
+  const withReact = spec.factory((id) => (id === 'react' ? React : {}))
+  assert.equal(typeof withReact.createBookLayer, 'function')
+
+  // 插槽注册（DSH 契约：ctx.slots.inject(key, () => ctx.slots.register(options, component))）
+  const slotKeys = []
+  let registered = null
+  withReact.apply({
+    theme: { overrideTokens: () => () => {} },
+    slots: {
+      inject(key, callback) {
+        slotKeys.push(key)
+        callback()
+        return () => {}
+      },
+      register(options, component) {
+        registered = { options, component }
+        return () => {}
+      },
+    },
+    effect: (fn) => fn(),
+  })
+  assert.deepEqual(slotKeys, ['conversation.hero.frame'], '必须挂进 conversation.hero.frame 插槽')
+  assert.equal(registered.options.id, 'xilian-book', '插槽层 id 必须固定（同 id 替换而不是叠加）')
+  assert.equal(registered.options.order, 10, 'order 10：贴住会话内容，位于像素鲸图层内侧')
+  assert.equal(registered.options.name, 'conversation.hero.frame')
+  assert.equal(typeof registered.component, 'function')
+
+  const BookLayer = registered.component
+  const tree = render(BookLayer, { hero: true, children: 'CHILD' })
+  assert.equal(tree.props.className, 'xl-hero-frame', '插槽层必须用布局中性的 xl-hero-frame 外壳')
+  const hostNode = tree.children[0]
+  assert.equal(hostNode.props.className, 'xl-book-host')
+  assert.equal(hostNode.props['data-xl-visible'], '1', '首页时宿主必须标记可见')
+  // 欢迎页氛围层：背景光晕 + 暗色点阵 + 6 个边缘微方块；不得出现花瓣/微尘
+  const ambientNode = hostNode.children[0]
+  assert.equal(ambientNode.props.className, 'xl-hero-ambient', '宿主内必须带欢迎页氛围层')
+  const ambientChildren = ambientNode.children
+  assert.deepEqual(ambientChildren.map((node) => node.props.className),
+    ['xl-ambient-aura', 'xl-ambient-grid', 'xl-ambient-micro', 'xl-ambient-telemetry xl-ambient-telemetry-tl', 'xl-ambient-telemetry xl-ambient-telemetry-br'],
+    '氛围层结构必须为光晕 + 点阵 + 微方块 + 两个暗色角标')
+  const microSpans = ambientChildren[2].children
+  assert.equal(microSpans.length, 6, '暗色边缘微动效小方块必须有 6 个（与预览一致）')
+  for (const span of microSpans) {
+    assert.ok(/^xl-mb-edge /.test(span.props.className), '微方块必须走 xl-mb-edge 命名空间')
+  }
+  const tlTelemetry = ambientChildren[3]
+  const brTelemetry = ambientChildren[4]
+  assert.deepEqual(tlTelemetry.children, [':: SYS // δ-me13.OBSERVATORY'], '左上暗色角标文案必须与目标图一致')
+  assert.deepEqual(brTelemetry.children, ['SECTOR · 01 // READY'], '右下暗色角标文案必须与目标图一致')
+  const ambientClasses = JSON.stringify([ambientNode.props.className, ...ambientChildren.map((n) => n.props.className), ...microSpans.map((n) => n.props.className)])
+  assert.equal(/petal|dust|花瓣|微尘/i.test(ambientClasses), false, '书本周围严禁漂浮花瓣/微尘')
+  assert.equal(tree.children.includes('CHILD'), true, '必须原样渲染 children（且只渲染一次）')
+  assert.deepEqual(runtimeCalls[0], ['mountBook', 'xl-book-host'], '挂载时必须把书页挂进插槽宿主')
+  assert.deepEqual(runtimeCalls[1], ['visible', true], '首页必须让书页可见')
+
+  // 仍停留在首页：不得触发转场
+  render(BookLayer, { hero: true, children: 'CHILD' })
+  assert.equal(runtimeCalls.filter((c) => c[0] === 'trigger').length, 0)
+
+  // hero 真 → 假：先藏起插槽书页，再触发转场
+  const chatTree = render(BookLayer, { hero: false, children: 'CHILD' })
+  assert.equal(chatTree.children[0].props['data-xl-visible'], '0',
+    '会话页时宿主必须标记 data-xl-visible="0"（CSS 靠它隐藏书页）')
+  const tail = runtimeCalls.slice(-2)
+  assert.deepEqual(tail[0], ['visible', false], '离场时要先藏掉插槽里的书页')
+  assert.deepEqual(tail[1], ['trigger'], 'hero 由真翻假必须触发开书转场')
+
+  // 已经在会话里换会话（假→假）：不得重复转场
+  const triggerCount = runtimeCalls.filter((c) => c[0] === 'trigger').length
+  render(BookLayer, { hero: false, children: 'CHILD' })
+  assert.equal(runtimeCalls.filter((c) => c[0] === 'trigger').length, triggerCount, '会话间切换不得重复触发开书')
+
+  // 回到欢迎页：书页重新出现，且不触发转场
+  render(BookLayer, { hero: true, children: 'CHILD' })
+  assert.deepEqual(runtimeCalls.slice(-1)[0], ['visible', true], '回到首页必须让书页重新可见')
+  assert.equal(runtimeCalls.filter((c) => c[0] === 'trigger').length, triggerCount)
+
+  // 关键：插件在「已经处于会话里」时才挂载（初始 hero=false）—— 只藏不转场，
+  // 否则每次刷新页面都会平白播一次开书动画。这里先清掉刚才回到欢迎页留下的全局标记，
+  // 模拟「全新页面加载」而不是同一页面从欢迎页离场。
+  delete sandboxWin.__XILIAN_THEME_HERO_STATE__
+  runtimeCalls.length = 0
+  const late = makeHookRenderer()
+  const LateLayer = withReact.createBookLayer(late.React)
+  late.render(LateLayer, { hero: false, children: 'CHILD' })
+  assert.deepEqual(runtimeCalls[0], ['mountBook', 'xl-book-host'])
+  assert.deepEqual(runtimeCalls[1], ['visible', false])
+  assert.equal(runtimeCalls.filter((c) => c[0] === 'trigger').length, 0,
+    '首帧就是会话页时不得触发开书转场（hero 没有「由真翻假」）')
+})
+
+check('DSH 0.3.0 全量 token 与打包卫生：157 DSW + 11 Shiki 齐备、client.inject 含 renderer、无 .mutbak 残留', () => {
+  const { buildOverrideTokenMap } = themeTokensMod
+  const map = buildOverrideTokenMap()
+  const keys = Object.keys(map)
+  assert.ok(keys.length >= 168, `应覆盖 DSH 0.3.0 全量 157 DSW + 11 Shiki = 168 项（实际 ${keys.length}）`)
+  for (const required of [
+    '--dsw-alias-file-diff-added-bg',
+    '--dsw-alias-file-diff-deleted-marker',
+    '--dsw-alias-json-tree-property',
+    '--dsw-alias-hovercard-bg',
+    '--dsw-alias-tooltip-bg',
+    '--dsw-alias-toast-bg',
+    '--dsw-alias-menu-group-header-fill',
+    '--dsw-alias-chart-messages',
+    '--dsw-alias-state-done-primary',
+    '--dsw-alias-state-error-primary',
+    '--dsw-alias-switch-thumb',
+    '--shiki-background',
+    '--shiki-foreground',
+    '--shiki-token-parameter',
+    '--shiki-token-punctuation',
+    '--shiki-token-link',
+  ]) {
+    assert.ok(required in map, `缺失 DSH 0.3.0 关键 token：${required}`)
+    assert.ok(typeof map[required].light === 'string' && map[required].light.length > 0)
+    assert.ok(typeof map[required].dark === 'string' && map[required].dark.length > 0)
+  }
+
+  const pkg = JSON.parse(readFileSync(new URL('../packages/pet-theme/package.json', import.meta.url), 'utf8'))
+  assert.ok(pkg.dsh?.client?.inject?.includes('@deepseek-ai/dsh-client-ui-renderer'),
+    'dsh.client.inject 必须声明 @deepseek-ai/dsh-client-ui-renderer 以确保 slots 服务就绪')
+
+  const entries = readdirSync(new URL('../packages/pet-theme', import.meta.url))
+  const leftovers = entries.filter((f) => f.endsWith('.mutbak') || f.endsWith('.bak'))
+  assert.deepEqual(leftovers, [], `packages/pet-theme 不得遗留备份文件：${leftovers.join(', ')}`)
+})
+
+await checkAsync('主题 Host HEAD 请求：返回 200 与正确 content-length 且响应体为空', async () => {
+  const routes = new Map()
+  const disposers = []
+  themeHostMod.apply({
+    webServer: {
+      register(spec) {
+        routes.set(spec.path, spec.handler)
+        return () => routes.delete(spec.path)
+      },
+    },
+    effect(fn) {
+      const d = fn()
+      if (typeof d === 'function') disposers.push(d)
+    },
+    on() {},
+  }, { pathPrefix: '/xilian-theme' })
+
+  const srv = http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://127.0.0.1')
+    const h = routes.get(u.pathname)
+    if (!h) { res.writeHead(404); res.end(); return }
+    h(req, res)
+  })
+  const port = await listenOnce(srv)
+  try {
+    const rPng = await fetch(`http://127.0.0.1:${port}/xilian-theme/assets/cover-base.png`, { method: 'HEAD' })
+    assert.equal(rPng.status, 200)
+    assert.ok(Number(rPng.headers.get('content-length')) > 500000, 'HEAD 必须携带真实 content-length')
+    assert.equal((await rPng.arrayBuffer()).byteLength, 0, 'HEAD 响应体必须为空')
+  } finally {
+    srv.close()
+    for (const d of disposers) d()
+  }
+})
+
+check('主题 Client 禁用零残留：同时移除 client 自挂与 index-inject 注入样式，保留宿主无关样式', () => {
+  const clientCode = readFileSync(new URL('../packages/pet-theme/client.js', import.meta.url), 'utf8')
+  let spec = null
+  const sandboxWin = { __ModuleLoader__: { load(value) { spec = value } } }
+  const headStyles = []
+  const makeStyle = (text = '') => {
+    const s = { tagName: 'STYLE', dataset: {}, textContent: text, removed: false }
+    s.remove = () => {
+      s.removed = true
+      const idx = headStyles.indexOf(s)
+      if (idx >= 0) headStyles.splice(idx, 1)
+    }
+    return s
+  }
+  const hostStyle = makeStyle('body { font-size: 14px; }')
+  const injectedStyle = makeStyle('/* xilian-pet-theme:index-inject */\n:root { --x: 1; }')
+  headStyles.push(hostStyle, injectedStyle)
+
+  const bootScriptEl = {
+    tagName: 'SCRIPT',
+    textContent: '(() => { window.__XILIAN_THEME_BOOTED__ = true; window.__XILIAN_THEME_CONFIG__ = {}; })()',
+    removed: false,
+    remove() { this.removed = true },
+  }
+  const hostScriptEl = { tagName: 'SCRIPT', textContent: 'window.hostBoot = true', removed: false, remove() { this.removed = true } }
+  const doc = {
+    head: { appendChild: (el) => { headStyles.push(el); return el } },
+    querySelector: () => null,
+    querySelectorAll: (sel) => (sel === 'head style' ? [...headStyles] : sel === 'script' ? [bootScriptEl, hostScriptEl] : []),
+    createElement: () => makeStyle(''),
+  }
+  sandboxWin.__XILIAN_THEME_CONFIG__ = { pathPrefix: '/xilian-theme' }
+  sandboxWin.__XILIAN_THEME_BOOTED__ = true
+  sandboxWin.__XILIAN_THEME_MANUAL__ = true
+  vmMod.runInNewContext(clientCode, { window: sandboxWin, document: doc, console })
+  const clientExports = spec.factory(() => ({}))
+  const disposers = []
+  clientExports.apply({
+    theme: { overrideTokens: () => () => {} },
+    effect(fn) {
+      const d = fn()
+      if (typeof d === 'function') disposers.push(d)
+    },
+  })
+  assert.equal(headStyles.length, 3, '启用后应挂入 client 样式')
+  for (const d of disposers) d()
+  assert.equal(injectedStyle.removed, true, '禁用时必须一并移除 index-inject 引导样式')
+  assert.equal(hostStyle.removed, false, '不得误删 DSH 宿主自己的样式')
+  assert.equal(bootScriptEl.removed, true, '禁用时必须移除 index-inject 引导脚本（含 __XILIAN_THEME_BOOTED__ 标记）')
+  assert.equal(hostScriptEl.removed, false, '不得误删宿主自己的脚本')
+  assert.equal('__XILIAN_THEME_CONFIG__' in sandboxWin, false, '禁用后必须清掉全局配置标记')
+  assert.equal('__XILIAN_THEME_BOOTED__' in sandboxWin, false, '禁用后必须清掉引导标记')
+  assert.equal(headStyles.length, 1, '禁用后 head 中应只剩宿主样式')
+})
+
+check('主题 Client 延迟物化：apply 时 document.body 尚未就绪，body 出现后仍能补挂装饰层与《如我所书》', () => {
+  const clientCode = readFileSync(new URL('../packages/pet-theme/client.js', import.meta.url), 'utf8')
+  const { doc, body, makeNode } = makeThemeDom()
+  doc.body = null
+  doc.head = makeNode('head')
+  doc.querySelector = () => null
+  doc.querySelectorAll = () => []
+
+  let spec = null
+  const sandboxWin = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    devicePixelRatio: 1,
+    matchMedia: () => ({ matches: false }),
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+    __ModuleLoader__: { load(value) { spec = value } },
+  }
+  vmMod.runInNewContext(clientCode, { window: sandboxWin, document: doc, console, setTimeout: () => 1, clearTimeout: () => {} })
+  const clientExports = spec.factory(() => ({}))
+  const disposers = []
+  clientExports.apply({
+    theme: { overrideTokens: () => () => {} },
+    effect(fn) {
+      const d = fn()
+      if (typeof d === 'function') disposers.push(d)
+    },
+  })
+
+  // body 尚未就绪时先调用 mountBook（模拟早期挂载）
+  const host = makeNode('div')
+  const stageHandle = sandboxWin.__XILIAN_THEME_INSTANCE__.mountBook(host)
+  stageHandle.setVisible(true)
+  assert.equal(body.children.length, 0, 'body 出现前不应挂载任何节点')
+
+  // body 就绪并触发 DOMContentLoaded：装饰层与《如我所书》必须同时物化
+  doc.body = body
+  doc.emit('DOMContentLoaded', {})
+  assert.ok(body.children.some((el) => el.className === 'xl-theme-deco-layer'), 'body 就绪后必须补挂装饰层')
+  assert.ok(host.children.some((el) => el.className === 'xl-book-stage'), 'body 就绪后必须补挂《如我所书》书页')
+  assert.equal(stageHandle.visible, true, '先前设置的 visible=true 必须同步生效')
+
+  for (const d of disposers) d()
+  assert.equal(body.children.length, 0, 'dispose 后必须清理全部节点')
+})
+
+check('主题 Client 配置解包：DSH 0.3.x 的 SyncedConfigRef 必须解包成普通值，且不得把 document/window 透传给运行时', () => {
+  const clientCode = readFileSync(new URL('../packages/pet-theme/client.js', import.meta.url), 'utf8')
+  let spec = null
+  vmMod.runInNewContext(clientCode, {
+    window: { __ModuleLoader__: { load(value) { spec = value } } },
+    console,
+  })
+  const clientExports = spec.factory(() => ({}))
+  assert.equal(typeof clientExports.readClientConfig, 'function', 'client 必须导出 readClientConfig（供回归测试直接锁定解包行为）')
+
+  // 精确模拟 DSH 0.3.0-rc.1：空配置也是一个 Proxy，对任意字符串键返回 SyncedConfigRef。
+  // 修复前 config.document 会拿到 ref 对象，mountXilianThemeRuntime 因此误判 document 已提供。
+  const values = {
+    assetBase: '/xilian-theme/assets',
+    pathPrefix: '/xilian-theme',
+    enableMotion: false,
+    enableTransition: true,
+    enableDeco: true,
+    document: 'NOT_A_DOCUMENT',
+    window: 'NOT_A_WINDOW',
+  }
+  const ref = (value) => ({ get: () => value, getSnapshot: () => value, subscribe: () => () => {} })
+  const config = new Proxy({}, {
+    get: (_target, property) => typeof property === 'string' ? ref(values[property]) : undefined,
+    ownKeys: () => Object.keys(values),
+    getOwnPropertyDescriptor: (_target, property) => typeof property === 'string'
+      ? { configurable: true, enumerable: true, value: ref(values[property]) }
+      : undefined,
+  })
+
+  const plain = clientExports.readClientConfig(config)
+  assert.deepEqual({ ...plain }, {
+    assetBase: '/xilian-theme/assets',
+    pathPrefix: '/xilian-theme',
+    enableMotion: false,
+    enableTransition: true,
+    enableDeco: true,
+  }, 'SyncedConfigRef 必须解包成普通值，且只保留主题认识的键')
+  assert.equal('document' in plain, false, 'config.document 绝不能进入运行时 options')
+  assert.equal('window' in plain, false, 'config.window 绝不能进入运行时 options')
+})
+
+check('主题 Client 在 DSH 0.3.x 全 ref 配置下真正挂载装饰层（回归：INERT_RUNTIME 静默退化）', () => {
+  const clientCode = readFileSync(new URL('../packages/pet-theme/client.js', import.meta.url), 'utf8')
+  const { doc, body, makeNode } = makeThemeDom()
+  doc.head = makeNode('head')
+  doc.querySelector = () => null
+  doc.querySelectorAll = () => []
+
+  let spec = null
+  const sandboxWin = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    devicePixelRatio: 1,
+    matchMedia: () => ({ matches: false }),
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+    __ModuleLoader__: { load(value) { spec = value } },
+  }
+  vmMod.runInNewContext(clientCode, {
+    window: sandboxWin,
+    document: doc,
+    console,
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+  })
+  const clientExports = spec.factory(() => ({}))
+  const values = { enableDeco: true, enableMotion: true, enableTransition: true }
+  const ref = (value) => ({ get: () => value, getSnapshot: () => value, subscribe: () => () => {} })
+  const config = new Proxy({}, {
+    get: (_target, property) => typeof property === 'string' ? ref(values[property]) : undefined,
+  })
+  const disposers = []
+  clientExports.apply({
+    theme: { overrideTokens: () => () => {} },
+    effect(fn) {
+      const d = fn()
+      if (typeof d === 'function') disposers.push(d)
+    },
+  }, config)
+
+  assert.ok(body.children.some((el) => el.className === 'xl-theme-deco-layer'),
+    'DSH 0.3.x 全 ref 配置下也必须挂载 .xl-theme-deco-layer（修复前 runtime 会静默返回 INERT_RUNTIME）')
+  const transitionScope = body.children.find((el) => el.className === 'xl-transition-scope')
+  assert.ok(transitionScope && transitionScope.children.some((el) => el.className === 'xl-transition-veil'), '转场帷幕也必须同时挂载在 scoped 容器内')
+  assert.ok(sandboxWin.__XILIAN_THEME_INSTANCE__, '全局实例必须存在')
+  assert.equal(sandboxWin.__XILIAN_THEME_INSTANCE__.lastTransitionPerf, null,
+    'client 代理必须暴露 lastTransitionPerf（随 lastClientDiag 上报）')
+  for (const d of disposers) d()
+  assert.equal(body.children.length, 0, 'dispose 后必须清理全部节点')
+})
+
+check('主题运行时文档防线：options.document/window 被 SyncedConfigRef 污染时必须回退到真实全局而不是 INERT', () => {
+  const clientCode = readFileSync(new URL('../packages/pet-theme/client.js', import.meta.url), 'utf8')
+  const { doc, body, makeNode } = makeThemeDom()
+  doc.head = makeNode('head')
+  doc.querySelector = () => null
+  doc.querySelectorAll = () => []
+  let spec = null
+  const sandboxWin = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    devicePixelRatio: 1,
+    matchMedia: () => ({ matches: false }),
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+    __ModuleLoader__: { load(value) { spec = value } },
+  }
+  vmMod.runInNewContext(clientCode, { window: sandboxWin, document: doc, console, setTimeout: () => 1, clearTimeout: () => {} })
+  const clientExports = spec.factory(() => ({}))
+  const refLike = { get: () => undefined, getSnapshot: () => undefined, subscribe: () => () => {} }
+  const runtime = clientExports.mountXilianThemeRuntime({ document: refLike, window: refLike })
+  assert.ok(runtime && runtime !== undefined, '必须返回运行时实例')
+  assert.ok(body.children.some((el) => el.className === 'xl-theme-deco-layer'),
+    '被 ref 污染的 document/window 必须回退到真实全局并挂载装饰层')
+  runtime.dispose()
+  assert.equal(body.children.length, 0)
+})
+
+check('主题 Client 配置兜底：DSH 空 ref 配置下读取 Host 注入的 window.__XILIAN_THEME_CONFIG__', () => {
+  const clientCode = readFileSync(new URL('../packages/pet-theme/client.js', import.meta.url), 'utf8')
+  const { doc, body, makeNode } = makeThemeDom()
+  doc.head = makeNode('head')
+  doc.querySelector = () => null
+  doc.querySelectorAll = () => []
+  let spec = null
+  const sandboxWin = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    devicePixelRatio: 1,
+    matchMedia: () => ({ matches: false }),
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+    __ModuleLoader__: { load(value) { spec = value } },
+    __XILIAN_THEME_CONFIG__: {
+      assetBase: '/custom-theme/assets',
+      pathPrefix: '/custom-theme',
+      enableMotion: false,
+      enableTransition: true,
+      enableDeco: false,
+    },
+  }
+  vmMod.runInNewContext(clientCode, { window: sandboxWin, document: doc, console, setTimeout: () => 1, clearTimeout: () => {} })
+  const clientExports = spec.factory(() => ({}))
+  const emptyRefProxy = new Proxy({}, {
+    get: (_target, property) => typeof property === 'string'
+      ? { get: () => undefined, getSnapshot: () => undefined, subscribe: () => () => {} }
+      : undefined,
+  })
+  const plain = clientExports.readClientConfig(emptyRefProxy)
+  assert.deepEqual({ ...plain }, sandboxWin.__XILIAN_THEME_CONFIG__, '空 ref 配置必须回退到 Host 注入的全局配置')
+  const disposers = []
+  clientExports.apply({
+    theme: { overrideTokens: () => () => {} },
+    effect(fn) {
+      const d = fn()
+      if (typeof d === 'function') disposers.push(d)
+    },
+  }, emptyRefProxy)
+  assert.equal(body.children.some((el) => el.className === 'xl-theme-deco-layer'), false, 'enableDeco:false 必须真的关掉装饰层')
+  const fallbackScope = body.children.find((el) => el.className === 'xl-transition-scope')
+  assert.ok(fallbackScope && fallbackScope.children.some((el) => el.className === 'xl-transition-veil'), '但转场层仍应按 enableTransition:true 挂载在 scoped 容器内')
+  assert.equal(sandboxWin.__XILIAN_THEME_INSTANCE__.config.assetBase, '/custom-theme/assets', '运行时必须采用全局配置里的 assetBase')
+  for (const d of disposers) d()
+  assert.equal(body.children.length, 0)
+})
+
+check('书页舞台生命周期：stage.dispose() 后运行时清空引用，转场不得复活已销毁书页', () => {
+  const { mountXilianThemeRuntime } = themeRuntimeMod
+  const { doc, body, makeNode } = makeThemeDom()
+  const win = {
+    innerWidth: 900,
+    innerHeight: 700,
+    devicePixelRatio: 1,
+    matchMedia: () => ({ matches: false }),
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+  }
+  const runtime = mountXilianThemeRuntime({ document: doc, window: win })
+  const host = makeNode('div')
+  const stage = runtime.mountBook(host)
+  assert.equal(runtime.bookStage, stage)
+  stage.dispose()
+  assert.equal(runtime.bookStage, null, 'stage.dispose() 必须让运行时把 bookStage 置空')
+  assert.equal(runtime.triggerTransition(), true, '没有书页时转场仍可独立播放')
+  const floatingHost = findTransitionEl(body, 'xl-transition-book-host')
+  assert.equal(floatingHost ? floatingHost.children.includes(stage.el) : false, false, '已销毁书页不得被转场搬回复活')
+  assert.equal(stage.el.parentNode, null, '已销毁书页必须保持脱离文档')
+  runtime.dispose()
+  assert.equal(body.children.length, 0)
+})
+
+check('主题 Client 插槽层：运行时晚到/HMR 替换后自动补挂或换挂书页', () => {
+  const clientCode = readFileSync(new URL('../packages/pet-theme/client.js', import.meta.url), 'utf8')
+  const { doc, makeNode } = makeThemeDom()
+  doc.head = makeNode('head')
+  doc.querySelector = () => null
+  doc.querySelectorAll = () => []
+  const timers = []
+  let spec = null
+  const sandboxWin = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    devicePixelRatio: 1,
+    matchMedia: () => ({ matches: false }),
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+    __ModuleLoader__: { load(value) { spec = value } },
+  }
+  vmMod.runInNewContext(clientCode, {
+    window: sandboxWin,
+    document: doc,
+    console,
+    setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length },
+    clearTimeout: () => {},
+  })
+  const hooks = []
+  let cursor = 0
+  const React = {
+    createElement(type, props, ...children) {
+      const node = { type, props: props || {}, children }
+      const ref = node.props.ref
+      if (ref && typeof ref === 'object') {
+        const hosted = makeNode('div')
+        hosted.className = node.props.className || ''
+        ref.current = hosted
+      }
+      return node
+    },
+  }
+  React.useRef = (init) => {
+    const index = cursor++
+    if (!hooks[index]) hooks[index] = { current: init }
+    return hooks[index]
+  }
+  React.useLayoutEffect = (fn, deps) => {
+    const index = cursor++
+    const prev = hooks[index]
+    const changed = !prev || !deps || !prev.deps || deps.some((value, i) => value !== prev.deps[i])
+    if (changed) hooks[index] = { fn, deps }
+  }
+  const render = (Component, props) => {
+    cursor = 0
+    const tree = Component(props)
+    for (const hook of hooks) {
+      if (hook && hook.fn) {
+        hook.cleanup = hook.fn()
+        hook.fn = undefined
+      }
+    }
+    return tree
+  }
+  const clientExports = spec.factory((id) => (id === 'react' ? React : {}))
+  const Layer = clientExports.createBookLayer(React)
+  render(Layer, { hero: true, children: 'CHILD' })
+  assert.ok(timers.length > 0, '运行时尚未注入时必须排队等待（不能永久漏挂）')
+
+  const calls = []
+  const dispose = () => { calls.push(['dispose']) }
+  const makeStage = () => ({ setVisible: (value) => calls.push(['visible', value]), dispose })
+  sandboxWin.__XILIAN_THEME_INSTANCE__ = {
+    mountBook(host) {
+      calls.push(['mount', host.className])
+      return makeStage()
+    },
+    triggerTransition() {
+      calls.push(['trigger'])
+      return true
+    },
+  }
+  const tick = timers.shift()
+  assert.equal(typeof tick.fn, 'function')
+  tick.fn()
+  assert.deepEqual(calls[0], ['mount', 'xl-book-host'], '运行时晚到时轮询必须补挂进插槽宿主')
+  assert.deepEqual(calls[1], ['visible', true], '补挂后按当前 hero 状态同步可见性')
+
+  render(Layer, { hero: false, children: 'CHILD' })
+  assert.deepEqual(calls.slice(-2), [['visible', false], ['trigger']], 'hero 真→假仍然触发开书转场')
+})
+
+check('欢迎页跳转旧会话（Factory 卸载重建）必须触发开书转场，旧会话间切换/刷新不误触发', () => {
+  const clientCode = readFileSync(new URL('../packages/pet-theme/client.js', import.meta.url), 'utf8')
+  let spec = null
+  const sandboxWin = { __ModuleLoader__: { load(value) { spec = value } } }
+  vmMod.runInNewContext(clientCode, { window: sandboxWin, console })
+  const clientExports = spec.factory(() => ({}))
+  const calls = []
+  sandboxWin.__XILIAN_THEME_INSTANCE__ = {
+    mountBook() {
+      calls.push(['mount'])
+      return {
+        setVisible(value) { calls.push(['visible', value]) },
+        dispose() { calls.push(['dispose']) },
+      }
+    },
+    triggerTransition() {
+      calls.push(['trigger'])
+      return true
+    },
+  }
+
+  // 每次 Factory 以新 key 重建时，React 会新建组件实例；用独立 renderer 模拟卸载 + 重新挂载。
+  const makeRenderer = (embedded = false) => {
+    const hooks = []
+    let cursor = 0
+    const React = {
+      createElement(type, props, ...children) {
+        const node = { type, props: props || {}, children }
+        const ref = node.props.ref
+        if (ref && typeof ref === 'object') {
+          ref.current = {
+            className: node.props.className || '',
+            closest: () => (embedded ? { getAttribute: () => 'embedded' } : null),
+          }
+        }
+        return node
+      },
+    }
+    React.useRef = (init) => {
+      const index = cursor++
+      if (!hooks[index]) hooks[index] = { current: init }
+      return hooks[index]
+    }
+    React.useLayoutEffect = (fn, deps) => {
+      const index = cursor++
+      const prev = hooks[index]
+      const changed = !prev || !deps || !prev.deps || deps.some((value, i) => value !== prev.deps[i])
+      if (changed) hooks[index] = { fn, deps }
+    }
+    const render = (Component, props) => {
+      cursor = 0
+      const tree = Component(props)
+      for (const hook of hooks) {
+        if (hook && hook.fn) {
+          hook.cleanup = hook.fn()
+          hook.fn = undefined
+        }
+      }
+      return tree
+    }
+    const unmount = () => {
+      for (const hook of hooks) {
+        if (hook && typeof hook.cleanup === 'function') hook.cleanup()
+        if (hook) hook.cleanup = undefined
+      }
+      hooks.length = 0
+    }
+    return { React, render, unmount }
+  }
+
+  // 1) 欢迎页（带 sessionId 的空白会话）挂载：记下待离场标记
+  const r1 = makeRenderer()
+  const Layer1 = clientExports.createBookLayer(r1.React)
+  r1.render(Layer1, { hero: true, children: 'CHILD' })
+  assert.deepEqual(calls.slice(0, 2), [['mount'], ['visible', true]])
+  assert.equal(sandboxWin.__XILIAN_THEME_HERO_STATE__.pending, true, '欢迎页挂载必须记下待离场标记')
+  r1.unmount()
+  assert.ok(calls.some((c) => c[0] === 'dispose'), 'Factory 卸载时必须回收书页舞台')
+
+  // 2) 点击旧会话：sessionId 变化导致 Factory 以新 key 重建，新实例首帧 hero=false
+  calls.length = 0
+  const r2 = makeRenderer()
+  const Layer2 = clientExports.createBookLayer(r2.React)
+  r2.render(Layer2, { hero: false, children: 'CHILD' })
+  assert.equal(calls.filter((c) => c[0] === 'trigger').length, 1,
+    '欢迎页→旧会话的 Factory 重建挂载必须消费待离场标记并触发开书转场（本轮根因）')
+  assert.equal(sandboxWin.__XILIAN_THEME_HERO_STATE__.pending, false, '转场触发后必须清掉待离场标记')
+  r2.unmount()
+
+  // 3) 旧会话 A → 旧会话 B：同样是 Factory 重建挂载，但之前不在欢迎页 → 不误触发
+  calls.length = 0
+  const r3 = makeRenderer()
+  const Layer3 = clientExports.createBookLayer(r3.React)
+  r3.render(Layer3, { hero: false, children: 'CHILD' })
+  assert.equal(calls.filter((c) => c[0] === 'trigger').length, 0, '旧会话之间切换的重建挂载不得误触发转场')
+  r3.unmount()
+
+  // 4) 刷新时本来就在旧会话：模拟全新页面状态
+  delete sandboxWin.__XILIAN_THEME_HERO_STATE__
+  calls.length = 0
+  const r4 = makeRenderer()
+  const Layer4 = clientExports.createBookLayer(r4.React)
+  r4.render(Layer4, { hero: false, children: 'CHILD' })
+  assert.equal(calls.filter((c) => c[0] === 'trigger').length, 0, '刷新即旧会话不得误触发转场')
+  r4.unmount()
+
+  // 5) 嵌入式会话（hero 恒为 false）不得抢消费主会话的待离场标记
+  sandboxWin.__XILIAN_THEME_HERO_STATE__ = { pending: true, active: true }
+  calls.length = 0
+  const r5 = makeRenderer(true)
+  const Layer5 = clientExports.createBookLayer(r5.React)
+  r5.render(Layer5, { hero: false, children: 'CHILD' })
+  assert.equal(calls.filter((c) => c[0] === 'trigger').length, 0, '嵌入式会话不得触发主会话转场')
+  assert.equal(sandboxWin.__XILIAN_THEME_HERO_STATE__.pending, true, '嵌入式会话不得消费主会话待离场标记')
+  r5.unmount()
+})
+
+check('转场残留防护：原 bookHost 脱离 DOM 时，swap/end 必须销毁书页并清空转场浮层', () => {
+  const { TRANSITION_TIMELINE, mountXilianThemeRuntime } = themeRuntimeMod
+  const { doc, body, makeNode } = makeThemeDom()
+  const tasks = []
+  const clock = {
+    setTimeout(fn, delay) { tasks.push({ fn, at: delay }); return tasks.length },
+    clearTimeout() {},
+  }
+  const win = {
+    innerWidth: 900,
+    innerHeight: 700,
+    devicePixelRatio: 1,
+    matchMedia: () => ({ matches: false }),
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+  }
+  const host = makeNode('div')
+  host.isConnected = false // 模拟欢迎页→旧会话 Factory 重建：原宿主已从文档脱离
+  const runtime = mountXilianThemeRuntime({ document: doc, window: win, scheduler: clock })
+  const stage = runtime.mountBook(host)
+  stage.setVisible(true)
+  assert.equal(runtime.triggerTransition(), true)
+  const floatingHost = findTransitionEl(body, 'xl-transition-book-host')
+  assert.ok(floatingHost, '应创建转场浮层')
+  assert.equal(stage.isOpening(), false, '首拍保持合上态')
+  tasks.find((t) => t.at === 16).fn()
+  assert.equal(stage.isOpening(), true, '延后一拍开始翻开')
+  tasks.find((t) => t.at === TRANSITION_TIMELINE.light.swapAtMs).fn()
+  assert.equal(stage.isOpening(), false, 'swapAtMs 必须合上')
+  assert.equal(floatingHost.style.display, 'none', 'swapAtMs 必须隐藏浮层')
+  tasks.find((t) => t.at === TRANSITION_TIMELINE.light.endMs).fn()
+  assert.equal(stage.el.removed, true, '原宿主脱离 DOM 时必须 dispose 并移除书页节点，不得搬回脱离宿主')
+  assert.equal(runtime.bookStage, null, '运行时不得继续持有已销毁书页')
+  assert.equal(floatingHost.children.length, 0, '转场浮层必须彻底清空')
+  assert.equal(floatingHost.style.display, 'none', '收尾后转场浮层必须隐藏')
+  runtime.dispose()
+})
+
+check('转场中 Factory 重建：新挂载的 hero=false 舞台不得替换/带走转场书页，收尾清理干净', () => {
+  const { TRANSITION_TIMELINE, mountXilianThemeRuntime } = themeRuntimeMod
+  const { doc, body, makeNode } = makeThemeDom()
+  const tasks = []
+  const clock = {
+    setTimeout(fn, delay) { tasks.push({ fn, at: delay }); return tasks.length },
+    clearTimeout() {},
+  }
+  const win = {
+    innerWidth: 900,
+    innerHeight: 700,
+    devicePixelRatio: 1,
+    matchMedia: () => ({ matches: false }),
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+  }
+  const runtime = mountXilianThemeRuntime({ document: doc, window: win, scheduler: clock })
+  const hostA = makeNode('div')
+  const stageA = runtime.mountBook(hostA)
+  stageA.setVisible(true)
+  assert.equal(runtime.triggerTransition(), true)
+  const floatingHost = findTransitionEl(body, 'xl-transition-book-host')
+  tasks.find((t) => t.at === 16).fn()
+  assert.equal(stageA.isOpening(), true)
+
+  // 转场进行中又有新的 XilianBookLayer(hero=false) 挂载
+  const hostB = makeNode('div')
+  const stageB = runtime.mountBook(hostB)
+  assert.equal(runtime.bookStage, stageB, '新层舞台成为当前插槽舞台')
+  assert.equal(stageA.el.parentNode, floatingHost, '转场中的旧舞台必须继续留在浮层，不能被新层抢走或销毁')
+  stageB.setVisible(false)
+
+  tasks.find((t) => t.at === TRANSITION_TIMELINE.light.swapAtMs).fn()
+  assert.equal(stageA.isOpening(), false, 'swapAtMs 必须合上转场书页')
+  assert.equal(floatingHost.style.display, 'none', 'swapAtMs 必须隐藏浮层')
+
+  tasks.find((t) => t.at === TRANSITION_TIMELINE.light.endMs).fn()
+  assert.equal(stageA.el.removed, true, '被新层替换的转场书页必须在收尾彻底销毁')
+  assert.equal(floatingHost.children.includes(stageA.el), false, '转场浮层不得残留旧书页')
+  assert.equal(floatingHost.style.display, 'none', '转场浮层保持隐藏')
+  assert.equal(runtime.bookStage, stageB, '新层舞台不受影响')
+  assert.equal(stageB.visible, false, '新层舞台必须保持隐藏')
+  runtime.dispose()
+})
+
+check('转场原位锚定：欢迎页缓存 rect 在 Factory 重建后仍锚定浮层原位，收尾清空内联坐标', () => {
+  const { TRANSITION_TIMELINE, mountXilianThemeRuntime } = themeRuntimeMod
+  const { doc, body, makeNode } = makeThemeDom()
+  const tasks = []
+  const clock = {
+    setTimeout(fn, delay) { tasks.push({ fn, at: delay }); return tasks.length },
+    clearTimeout() {},
+  }
+  const win = {
+    innerWidth: 1282,
+    innerHeight: 822,
+    devicePixelRatio: 1,
+    matchMedia: () => ({ matches: false }),
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+  }
+  const runtime = mountXilianThemeRuntime({ document: doc, window: win, scheduler: clock })
+  const rectZero = () => ({ left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0, x: 0, y: 0 })
+  const welcomeRect = { left: 660, top: 90, width: 288, height: 354, right: 948, bottom: 444, x: 660, y: 90 }
+
+  // 欢迎页 hero=true 可见：首帧同步量到原位坐标并缓存
+  const hostA = makeNode('div')
+  const stageA = runtime.mountBook(hostA)
+  stageA.el.getBoundingClientRect = () => welcomeRect
+  stageA.setVisible(true)
+  assert.deepEqual(runtime.lastBookRect, { left: 660, top: 90, width: 288, height: 354 },
+    '欢迎页可见时必须缓存最近一次有效书页视口坐标')
+  assert.equal(hostA.children.length, 1)
+
+  // 模拟欢迎页→旧会话 Factory 重建：旧舞台卸载前已量不到（全 0），不能覆盖缓存
+  stageA.el.getBoundingClientRect = rectZero
+  stageA.dispose()
+  assert.deepEqual(runtime.lastBookRect, { left: 660, top: 90, width: 288, height: 354 },
+    '旧节点脱离后读到全 0 时不得覆盖最近一次有效坐标')
+
+  // 新挂载的 hero=false 隐藏舞台位于 active 布局，同样量不到（全 0）
+  const hostB = makeNode('div')
+  const stageB = runtime.mountBook(hostB)
+  stageB.el.getBoundingClientRect = rectZero
+  assert.equal(runtime.triggerTransition(), true)
+  const floatingHost = findTransitionEl(body, 'xl-transition-book-host')
+  assert.ok(floatingHost)
+  assert.equal(floatingHost.getAttribute('data-xl-anchored'), '1', '有有效原位 rect 时必须锚定')
+  assert.equal(floatingHost.style.props.left, '660px', 'left 必须等于欢迎页原位')
+  assert.equal(floatingHost.style.props.top, '90px', 'top 必须等于欢迎页原位')
+  assert.equal(floatingHost.style.props.width, '288px')
+  assert.equal(floatingHost.style.props.height, '354px')
+  assert.equal(floatingHost.style.props.right, 'auto', '锚定后必须解除全屏 right/bottom')
+  assert.equal(floatingHost.style.props.bottom, 'auto')
+  assert.equal(floatingHost.style.display, 'flex')
+  assert.equal(stageB.isOpening(), false, '锚定后首拍仍是合上态')
+  tasks.find((t) => t.at === 16).fn()
+  assert.equal(stageB.isOpening(), true)
+  tasks.find((t) => t.at === TRANSITION_TIMELINE.light.swapAtMs).fn()
+  assert.equal(floatingHost.style.display, 'none', 'swapAtMs 隐藏浮层')
+  tasks.find((t) => t.at === TRANSITION_TIMELINE.light.endMs).fn()
+  assert.equal(floatingHost.getAttribute('data-xl-anchored'), null, '收尾必须移除锚定标记')
+  for (const prop of ['left', 'top', 'width', 'height', 'right', 'bottom']) {
+    assert.equal(floatingHost.style.props[prop], undefined, `收尾必须清空临时内联定位样式 ${prop}`)
+  }
+  assert.equal(floatingHost.style.display, 'none')
+  runtime.dispose()
+
+  // 完全没有有效坐标时必须回退到全屏居中（不写锚定内联样式）
+  const tasks2 = []
+  const clock2 = { setTimeout(fn, delay) { tasks2.push({ fn, at: delay }); return tasks2.length }, clearTimeout() {} }
+  const runtime2 = mountXilianThemeRuntime({ document: doc, window: win, scheduler: clock2 })
+  const hostC = makeNode('div')
+  const stageC = runtime2.mountBook(hostC)
+  stageC.el.getBoundingClientRect = rectZero
+  assert.equal(runtime2.triggerTransition(), true)
+  const floatingHost2 = findTransitionEl(body, 'xl-transition-book-host', true)
+  assert.ok(floatingHost2)
+  assert.equal(floatingHost2.getAttribute('data-xl-anchored'), null, '没有有效 rect 时不得写锚定标记（走 CSS 全屏居中兜底）')
+  assert.equal(floatingHost2.style.props.left, undefined)
+  assert.equal(floatingHost2.style.display, 'flex')
+  runtime2.dispose()
+})
+
+check('转场区域收束：scope 严格等于主对话区域 paneRect、画布按 paneRect 尺寸、原位书页相对换算、收尾清理', () => {
+  const { TRANSITION_TIMELINE, mountXilianThemeRuntime } = themeRuntimeMod
+  const css = themeCssMod.buildThemeCss()
+  assert.ok(css.includes('.xl-transition-scope {') && css.includes('position: fixed;') && css.includes('overflow: hidden;'),
+    '必须有 position:fixed + overflow:hidden 的 scoped 边界容器')
+  const transCss = css.slice(css.indexOf('.xl-transition-scope'))
+  assert.ok(transCss.includes('.xl-transition-veil {') && transCss.includes('.xl-transition-mist {') && transCss.includes('.xl-transition-canvas {'),
+    '四层转场样式必须齐备')
+  assert.equal(/\.xl-transition-(?:veil|book-host|mist|canvas)\s*\{[^}]*position:\s*fixed/.test(transCss), false,
+    '内部 veil/bookHost/mist/canvas 不得再用 position:fixed 脱离 scope')
+  for (const cls of ['veil', 'book-host', 'mist', 'canvas']) {
+    const start = transCss.indexOf(`.xl-transition-${cls} {`)
+    assert.ok(start >= 0, `缺少 .xl-transition-${cls}`)
+    const block = transCss.slice(start, transCss.indexOf('}', start))
+    assert.ok(block.includes('position: absolute;') && block.includes('width: 100%;') && block.includes('height: 100%;'),
+      `.xl-transition-${cls} 必须相对 scope 绝对定位并铺满 100%`)
+  }
+  const { doc, body, makeNode } = makeThemeDom()
+  const tasks = []
+  const clock = {
+    setTimeout(fn, delay) { tasks.push({ fn, at: delay }); return tasks.length },
+    clearTimeout() {},
+  }
+  const win = {
+    innerWidth: 1282,
+    innerHeight: 822,
+    devicePixelRatio: 1,
+    matchMedia: () => ({ matches: false }),
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+    getComputedStyle: (el) => ({ borderRadius: el && el.isPane ? '16px 0px 0px 0px' : '0px' }),
+  }
+  const rectZero = () => ({ left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0, x: 0, y: 0 })
+  const paneRect = { left: 280, top: 40, width: 1002, height: 782, right: 1282, bottom: 822, x: 280, y: 40 }
+  const pane = makeNode('div')
+  pane.className = 'mP3x-q_centerCol'
+  pane.isPane = true
+  pane.getBoundingClientRect = () => paneRect
+  const chat = makeNode('div')
+  chat.className = 'an3WzG_body'
+  chat.closest = (selector) => (selector.includes('centerCol') ? pane : null)
+  doc.querySelector = (selector) => {
+    if (selector === '[data-conversation-content][data-conversation-region="chat"]' || selector === '[data-conversation-region="chat"]') return chat
+    if (selector === '[class*="centerCol"]') return pane
+    return null
+  }
+
+  const runtime = mountXilianThemeRuntime({ document: doc, window: win, scheduler: clock })
+  const welcomeRect = { left: 660, top: 90, width: 288, height: 354, right: 948, bottom: 444, x: 660, y: 90 }
+  const host = makeNode('div')
+  const stage = runtime.mountBook(host)
+  stage.el.getBoundingClientRect = () => welcomeRect
+  stage.setVisible(true)
+  assert.deepEqual(runtime.lastPaneRect, { left: 280, top: 40, width: 1002, height: 782 },
+    '欢迎页可见期间必须缓存主对话区域 paneRect')
+  assert.equal(runtime.lastPaneRadius, '16px 0px 0px 0px', '必须缓存主内容卡片的 borderRadius')
+
+  // 模拟欢迎页→旧会话瞬间旧主区域节点卸载/量不到：必须用缓存兜底
+  pane.getBoundingClientRect = rectZero
+  doc.querySelector = () => null
+  assert.equal(runtime.triggerTransition(), true)
+  const scope = body.children.find((el) => el.className === 'xl-transition-scope')
+  assert.ok(scope, '必须有 .xl-transition-scope 边界容器')
+  assert.equal(scope.style.props.left, '280px', 'scope left 必须等于 paneRect.left（不覆盖左侧侧栏）')
+  assert.equal(scope.style.props.top, '40px', 'scope top 必须等于 paneRect.top（不覆盖顶部窗口标题栏）')
+  assert.equal(scope.style.props.width, '1002px', 'scope width 必须等于 paneRect.width')
+  assert.equal(scope.style.props.height, '782px', 'scope height 必须等于 paneRect.height')
+  assert.equal(scope.style.props['border-radius'], '16px 0px 0px 0px', 'scope 必须套用主卡片 borderRadius')
+  assert.equal(scope.style.display, 'block', '转场期间 scope 必须显示')
+  assert.notEqual(scope.style.props.width, '1282px', 'scope 宽度不得退化为全视口')
+  assert.notEqual(scope.style.props.height, '822px', 'scope 高度不得退化为全视口')
+
+  const floatingHost = findTransitionEl(body, 'xl-transition-book-host')
+  assert.ok(floatingHost)
+  assert.equal(floatingHost.style.props.left, '380px', '书页 left 必须换算为 bookRect.left - paneRect.left')
+  assert.equal(floatingHost.style.props.top, '50px', '书页 top 必须换算为 bookRect.top - paneRect.top')
+  assert.equal(floatingHost.style.props.width, '288px')
+  assert.equal(floatingHost.style.props.height, '354px')
+
+  // 画布像素尺寸必须按 paneRect 计算，而不是全视口 innerWidth × innerHeight
+  tasks.find((t) => t.at === TRANSITION_TIMELINE.light.overlayStartMs).fn()
+  const canvasEl = findTransitionEl(body, 'xl-transition-canvas')
+  assert.equal(canvasEl.width, 1002, '画布像素宽必须按 paneRect.width 计算')
+  assert.equal(canvasEl.height, 782, '画布像素高必须按 paneRect.height 计算')
+  assert.notEqual(canvasEl.width, 1282, '画布不得按全视口宽度分配')
+  assert.notEqual(canvasEl.height, 822, '画布不得按全视口高度分配')
+
+  // 收尾：隐藏并清空 scope 全部临时定位/圆角样式、书页浮层清空隐藏
+  tasks.find((t) => t.at === TRANSITION_TIMELINE.light.endMs).fn()
+  assert.equal(scope.style.display, 'none', '收尾后 scope 必须隐藏')
+  for (const prop of ['left', 'top', 'width', 'height', 'border-radius']) {
+    assert.equal(scope.style.props[prop], undefined, `收尾必须清空 scope 临时内联样式 ${prop}`)
+  }
+  assert.equal(runtime.transitionPaneRect, null, '收尾必须清空 transitionPaneRect 引用')
+  assert.equal(floatingHost.style.display, 'none', '书页浮层保持隐藏')
+  assert.equal(floatingHost.children.length, 0, '书页浮层不得残留节点')
+
+  runtime.dispose()
+  assert.equal(body.children.some((el) => el.className === 'xl-transition-scope'), false, 'dispose 必须移除 scope 整棵子树')
+
+  // 无主区域元素且无缓存：回退全视口兜底，不破坏极简环境兼容
+  const tasks2 = []
+  const clock2 = { setTimeout(fn, delay) { tasks2.push({ fn, at: delay }); return tasks2.length }, clearTimeout() {} }
+  const runtime2 = mountXilianThemeRuntime({ document: doc, window: win, scheduler: clock2 })
+  const stage2 = runtime2.mountBook(makeNode('div'))
+  stage2.el.getBoundingClientRect = rectZero
+  assert.equal(runtime2.triggerTransition(), true)
+  const scope2 = body.children.filter((el) => el.className === 'xl-transition-scope').pop()
+  assert.ok(scope2)
+  assert.equal(scope2.style.props.left, '0px')
+  assert.equal(scope2.style.props.top, '0px')
+  assert.equal(scope2.style.props.width, '1282px')
+  assert.equal(scope2.style.props.height, '822px')
+  assert.equal(scope2.style.props['border-radius'], '0px')
+  tasks2.find((t) => t.at === TRANSITION_TIMELINE.light.overlayStartMs).fn()
+  const canvas2 = findTransitionEl(body, 'xl-transition-canvas', true)
+  assert.equal(canvas2.width, 1282, '无 paneRect 时画布才回退到全视口宽度')
+  assert.equal(canvas2.height, 822, '无 paneRect 时画布才回退到全视口高度')
+  runtime2.dispose()
+  assert.equal(body.children.length, 0, '全部 runtime 释放后 body 零残留')
+})
+
+check('书页鼠标 3D 视差：常态 .xl-book-card 不得带 CSS transform transition（防冻死 60fps 阻尼），仅开书态启用', () => {
+  const css = themeCssMod.buildThemeCss()
+  const baseCard = css.match(/\.xl-book-card\s*\{([^}]*)\}/)
+  const openingCard = css.match(/\.xl-book-card\.xl-is-opening\s*\{([^}]*)\}/)
+  assert.ok(baseCard && openingCard, '应同时存在 .xl-book-card 与 .xl-book-card.xl-is-opening 规则')
+  assert.equal(/transition\s*:/i.test(baseCard[1]), false,
+    '常态 .xl-book-card 绝不能挂 transition: transform（每帧 16ms 写入会重启 820ms 过渡，把鼠标 3D 视差冻死）')
+  assert.ok(/transition\s*:\s*transform/i.test(openingCard[1]),
+    '仅 .xl-book-card.xl-is-opening 开书态才启用 transform 过渡动画')
+})
+
+check('对话页背景光晕常驻：data-xl-visible="0" 只隐藏书页与欢迎页专属元素，不得整体隐藏 .xl-book-host 导致光晕消失', () => {
+  const css = themeCssMod.buildThemeCss()
+  assert.equal(/\.xl-book-host\[data-xl-visible="0"\]\s*\{[^}]*visibility\s*:\s*hidden/i.test(css), false,
+    '不得把整个 .xl-book-host[data-xl-visible="0"] 设为 visibility:hidden，否则对话页的 .xl-ambient-aura 光晕也会消失')
+  assert.ok(/\.xl-book-host\[data-xl-visible="0"\]\s+\.xl-book-stage\s*\{[^}]*visibility\s*:\s*hidden/i.test(css),
+    '会话态必须隐藏 .xl-book-stage 书页本体')
+  assert.ok(/\[data-conversation-region="chat"\]\s*\{[^}]*isolation\s*:\s*isolate/i.test(css),
+    '对话页根容器必须设 isolation: isolate，否则 z-index:-1 的 .xl-ambient-aura 会被底色盖住')
+})
+
+check('性能护栏：转场迷雾移除 backdrop-filter，保留 --xl-mist-bg 柔光径向渐变', () => {
+  const css = themeCssMod.buildThemeCss()
+  const start = css.indexOf('.xl-transition-mist {')
+  assert.ok(start >= 0, '必须存在 .xl-transition-mist 规则')
+  const block = css.slice(start, css.indexOf('}', start))
+  assert.equal(/backdrop-filter/i.test(block), false, 'mist 不得含 backdrop-filter / -webkit-backdrop-filter（整页高斯模糊回读是掉帧元凶）')
+  assert.ok(block.includes('background: var(--xl-mist-bg);'), '必须保留原有柔光径向渐变封幕')
+  assert.equal(css.includes('backdrop-filter'), false, '主题样式表不应再出现任何 backdrop-filter 性能炸弹')
+})
+
+check('性能护栏：暗色矩阵绘制零 shadowBlur（外扩柔光矩形 + 本体 + 描边），转场画布 DPR 上限 1.5', () => {
+  const { TRANSITION_TIMELINE, mountXilianThemeRuntime } = themeRuntimeMod
+  const { doc, body, makeNode } = makeThemeDom()
+  const tasks = []
+  const clock = {
+    setTimeout(fn, delay) { tasks.push({ fn, at: delay }); return tasks.length },
+    clearTimeout() {},
+  }
+  const frames = []
+  const win = {
+    innerWidth: 1000,
+    innerHeight: 700,
+    devicePixelRatio: 2,
+    matchMedia: () => ({ matches: false }),
+    requestAnimationFrame: (cb) => { frames.push(cb); return frames.length },
+    cancelAnimationFrame: () => {},
+  }
+  const runtime = mountXilianThemeRuntime({ document: doc, window: win, scheduler: clock })
+  body.setAttribute('data-ds-dark-theme', '')
+  const stage = runtime.mountBook(makeNode('div'))
+  stage.setVisible(false)
+  assert.equal(runtime.triggerTransition(), true)
+  tasks.find((t) => t.at === 16).fn()
+  frames.length = 0
+  tasks.find((t) => t.at === TRANSITION_TIMELINE.dark.overlayStartMs).fn()
+  const canvas = findTransitionEl(body, 'xl-transition-canvas')
+  assert.ok(canvas && canvas.ctx, '应存在暗色转场画布')
+  const base = performance.now()
+  frames.pop()(base)
+  frames.pop()(base + 180)
+  frames.pop()(base + 320)
+  assert.equal('shadowBlur' in canvas.ctx, false, '暗色绘制链路不得触碰 ctx.shadowBlur（每帧几十次模糊 pass）')
+  assert.equal('shadowColor' in canvas.ctx, false, '不应再设置 ctx.shadowColor（跟随 shadowBlur 一起去掉）')
+  assert.ok(canvas.ctx.calls.filter((c) => c === 'fillRect').length > 50,
+    '仍须正常绘制柔光外扩矩形、扫描带与数据块本体')
+  assert.equal(canvas.width, 1500, 'DPR=2 时转场画布宽度必须封顶在 1.5x（1000×1.5）')
+  assert.equal(canvas.height, 1050, 'DPR=2 时转场画布高度必须封顶在 1.5x（700×1.5）')
+  runtime.dispose()
+})
+
+check('性能护栏：樱花离屏精灵缓存（每帧仅 drawImage，不再逐瓣 createLinearGradient/fill/stroke）', () => {
+  const { TRANSITION_TIMELINE, mountXilianThemeRuntime } = themeRuntimeMod
+  const { doc, body, makeNode } = makeThemeDom()
+  const tasks = []
+  const clock = {
+    setTimeout(fn, delay) { tasks.push({ fn, at: delay }); return tasks.length },
+    clearTimeout() {},
+  }
+  const frames = []
+  const win = {
+    innerWidth: 1000,
+    innerHeight: 700,
+    devicePixelRatio: 1,
+    matchMedia: () => ({ matches: false }),
+    requestAnimationFrame: (cb) => { frames.push(cb); return frames.length },
+    cancelAnimationFrame: () => {},
+  }
+  const runtime = mountXilianThemeRuntime({ document: doc, window: win, scheduler: clock })
+  const stage = runtime.mountBook(makeNode('div'))
+  stage.setVisible(false)
+  assert.equal(runtime.triggerTransition(), true)
+  tasks.find((t) => t.at === 16).fn()
+  frames.length = 0
+  tasks.find((t) => t.at === TRANSITION_TIMELINE.light.overlayStartMs).fn()
+  const canvas = findTransitionEl(body, 'xl-transition-canvas')
+  assert.ok(canvas && canvas.ctx)
+  const base = performance.now()
+  frames.pop()(base)
+  frames.pop()(base + 220)
+  frames.pop()(base + 480)
+  const calls = canvas.ctx.calls
+  assert.ok(calls.filter((c) => c === 'drawImage').length > 10,
+    '樱花花瓣必须通过预绘的离屏精灵 drawImage 绘制（多帧累计命中多片花瓣）')
+  assert.equal(calls.includes('createLinearGradient'), false,
+    '每帧不得再为花瓣循环 createLinearGradient（3 档精灵已一次性预绘）')
+  assert.equal(calls.includes('fill'), false, '每帧转场画布不再走逐瓣贝塞尔 fill')
+  assert.equal(calls.includes('stroke'), false, '每帧转场画布不再走逐瓣 stroke')
+  runtime.dispose()
+})
+
+check('性能护栏：开书态不重写 filter、真实浏览器双 rAF 起播、veil 即时落下且 swap 后平滑淡出', () => {
+  const { TRANSITION_TIMELINE, mountBookStage, mountXilianThemeRuntime } = themeRuntimeMod
+
+  // 1) xl-is-opening 后 applyPose 不再每帧重写 drop-shadow filter
+  {
+    const { doc, makeNode } = makeThemeDom()
+    const frames = []
+    const win = {
+      devicePixelRatio: 2,
+      matchMedia: () => ({ matches: false }),
+      requestAnimationFrame: (cb) => { frames.push(cb); return frames.length },
+      cancelAnimationFrame: () => {},
+    }
+    const stage = mountBookStage(makeNode('div'), { document: doc, window: win })
+    stage.setVisible(true)
+    assert.ok(String(stage.refs.card.style.props.filter || '').includes('drop-shadow'),
+      '开书前应有 drop-shadow 静态投影')
+    stage.playOpen()
+    stage.refs.card.style.props.filter = 'FROZEN_FILTER'
+    frames.pop()(performance.now() + 16)
+    assert.equal(stage.refs.card.style.props.filter, 'FROZEN_FILTER',
+      '进入 xl-is-opening 后 applyPose 不得每帧重写 filter: drop-shadow')
+    stage.closeCover()
+    stage.dispose()
+  }
+
+  // 2) 真实浏览器无注入 scheduler：恢复双 rAF 对齐 vsync（两拍后才翻书）
+  {
+    const { doc, makeNode } = makeThemeDom()
+    const rafQueue = []
+    const win = {
+      innerWidth: 900,
+      innerHeight: 700,
+      devicePixelRatio: 1,
+      matchMedia: () => ({ matches: false }),
+      requestAnimationFrame: (cb) => { rafQueue.push(cb); return rafQueue.length },
+      cancelAnimationFrame: () => {},
+    }
+    const runtime = mountXilianThemeRuntime({ document: doc, window: win })
+    const stage = runtime.mountBook(makeNode('div'))
+    stage.setVisible(false)
+    rafQueue.length = 0
+    assert.equal(runtime.triggerTransition(), true)
+    const firstBatch = rafQueue.splice(0, rafQueue.length)
+    assert.ok(firstBatch.length >= 2, '触发后应排入书页帧与 playOpen 第一拍 rAF')
+    assert.equal(stage.isOpening(), false, '触发同帧仍保持合上态（等待下一帧 vsync）')
+    for (const cb of firstBatch) cb(performance.now())
+    assert.equal(stage.isOpening(), false, '第一拍 rAF 后仍不得 playOpen（必须双 rAF 对齐 vsync）')
+    const secondBatch = rafQueue.splice(0, rafQueue.length)
+    assert.ok(secondBatch.length >= 1, '第一拍 rAF 必须排入第二拍 rAF')
+    for (const cb of secondBatch) cb(performance.now() + 16)
+    assert.equal(stage.isOpening(), true, '第二拍 rAF 后才推起 3D 翻书')
+    runtime.dispose()
+  }
+
+  // 3) veil：trigger 立即不透明落下（无 160ms 淡入白闪），swapAtMs 起平滑淡出，收尾清内联样式
+  {
+    const { doc, body } = makeThemeDom()
+    const tasks = []
+    const clock = {
+      setTimeout(fn, delay) { tasks.push({ fn, at: delay }); return tasks.length },
+      clearTimeout() {},
+    }
+    const win = {
+      innerWidth: 900,
+      innerHeight: 700,
+      devicePixelRatio: 1,
+      matchMedia: () => ({ matches: false }),
+      requestAnimationFrame: () => 1,
+      cancelAnimationFrame: () => {},
+    }
+    const runtime = mountXilianThemeRuntime({ document: doc, window: win, scheduler: clock })
+    assert.equal(runtime.triggerTransition(), true)
+    const scope = body.children.find((el) => el.className === 'xl-transition-scope')
+    const veil = scope.children.find((el) => el.className === 'xl-transition-veil')
+    assert.equal(veil.style.opacity, '1', '转场触发瞬间帷幕必须立即完全不透明')
+    assert.equal(veil.style.props.transition, 'none', '不得保留 160ms 淡入（否则新会话首帧会白闪）')
+    const tl = TRANSITION_TIMELINE.light
+    tasks.find((t) => t.at === tl.swapAtMs).fn()
+    assert.equal(veil.style.opacity, '0', 'swapAtMs 封幕后 veil 必须开始淡出')
+    assert.ok(String(veil.style.props.transition || '').includes('950ms'),
+      '亮色 veil 淡出应覆盖 swap 到 end 前的剩余时间（950ms，预留 80ms 余量）')
+    tasks.find((t) => t.at === tl.endMs).fn()
+    assert.equal(veil.style.props.transition, undefined, '收尾必须清掉 veil 的内联 transition')
+    runtime.dispose()
+  }
+})
+
+check('起手性能：opening 期间暂停书页 RAF/布局测量，closeCover+setVisible(true) 才恢复，平滑起势曲线与 filter:none', () => {
+  const { mountBookStage } = themeRuntimeMod
+  const css = themeCssMod.buildThemeCss()
+  assert.ok(css.includes('transition: transform 820ms cubic-bezier(0.22, 0.36, 0.20, 1)'),
+    '卡片开书曲线必须为均衡顺滑的 cubic-bezier(0.22, 0.36, 0.20, 1)')
+  assert.ok(css.includes('transition: transform 1100ms cubic-bezier(0.24, 0.32, 0.18, 1)'),
+    '封面铰链翻书曲线必须为 cubic-bezier(0.24, 0.32, 0.18, 1)')
+  assert.equal(/cubic-bezier\(0\.(?:16|18|24|28), 0\.(?:72|78|08)/.test(css), false,
+    '不得保留极端急起 (0.72/0.78) 或慢起手 (0.08) 贝塞尔曲线')
+  assert.ok(/\.xl-book-card\.xl-is-opening\s*\{[^}]*filter:\s*none\s*!important/i.test(css),
+    '翻书期间 .xl-book-card.xl-is-opening 必须显式 filter: none !important，关闭两道 drop-shadow 高斯模糊')
+
+  const { doc, makeNode } = makeThemeDom()
+  const active = new Map()
+  let rafSeq = 0
+  let rectCalls = 0
+  const win = {
+    devicePixelRatio: 1,
+    matchMedia: () => ({ matches: false }),
+    requestAnimationFrame: (cb) => { const id = ++rafSeq; active.set(id, cb); return id },
+    cancelAnimationFrame: (id) => { active.delete(id) },
+  }
+  const stage = mountBookStage(makeNode('div'), {
+    document: doc,
+    window: win,
+    onRect: () => { rectCalls += 1 },
+  })
+  stage.setVisible(true)
+  assert.ok(rectCalls >= 1, '可见首帧同步测量一次矩形')
+  assert.equal(active.size, 1, '可见时应有 1 个书页 RAF')
+  const staleFrame = [...active.values()][0]
+  stage.playOpen()
+  assert.equal(active.size, 0, 'playOpen 必须立刻取消书页 RAF 循环')
+  const callsBefore = stage.refs.beads.ctx.calls.length
+  const rectBefore = rectCalls
+  stage.refs.sun.style.props.transform = 'FROZEN_SUN'
+
+  // 即使有陈旧帧回调被误调，或再次 setVisible(true)，opening 期间也不得绘制/测量/重排 RAF
+  staleFrame(performance.now() + 16)
+  stage.setVisible(true)
+  assert.equal(active.size, 0, 'opening 期间不得重新排入 RAF')
+  assert.equal(rectCalls, rectBefore, 'opening 期间不得触发 publishRect 布局测量')
+  assert.equal(stage.refs.beads.ctx.calls.length, callsBefore, 'opening 期间不得重画 beads 画布')
+  assert.equal(stage.refs.sun.style.props.transform, 'FROZEN_SUN', 'opening 期间不得重写星盘 transform')
+
+  stage.closeCover()
+  assert.equal(active.size, 0, 'closeCover 本身不自动重启 RAF')
+  assert.equal(rectCalls, rectBefore)
+  stage.setVisible(true)
+  assert.ok(active.size >= 1, 'closeCover 后再次 setVisible(true) 才恢复循环')
+  assert.ok(rectCalls > rectBefore, '恢复后首帧应重新测量矩形')
+  assert.notEqual(stage.refs.sun.style.props.transform, 'FROZEN_SUN', '恢复后应重画星盘首帧')
+  stage.dispose()
+})
+
+check('起手性能：温热 bookStage park/adopt 同帧复用（零 DOM/画布重建），150ms 未接管自动回收，图片保持 decoding=async', () => {
+  const { mountXilianThemeRuntime } = themeRuntimeMod
+  const { doc, makeNode } = makeThemeDom()
+  const parkTasks = []
+  const clock = {
+    tasks: parkTasks,
+    setTimeout(fn, delay) {
+      const task = { fn, at: delay, cancelled: false }
+      parkTasks.push(task)
+      return task
+    },
+    clearTimeout(task) {
+      if (task) task.cancelled = true
+    },
+  }
+  const win = {
+    innerWidth: 900,
+    innerHeight: 700,
+    devicePixelRatio: 1,
+    matchMedia: () => ({ matches: false }),
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+  }
+  const runtime = mountXilianThemeRuntime({ document: doc, window: win, scheduler: clock })
+  const hostA = makeNode('div')
+  const stageA = runtime.mountBook(hostA)
+  stageA.setVisible(true)
+  assert.equal(typeof stageA.park, 'function', '舞台句柄必须暴露 park() 供温热接力')
+  assert.equal(stageA.refs.img.getAttribute('decoding'), 'async', '封面 img 必须恢复 decoding=async（不得 sync 阻塞主线程）')
+  for (const role of ['sun', 'bigCrescent', 'smallCrescent', 'star6']) {
+    assert.equal(stageA.refs[role].getAttribute('decoding'), 'async', `星盘 ${role} img 必须恢复 decoding=async`)
+  }
+
+  let created = 0
+  const origCreate = doc.createElement
+  doc.createElement = (tag) => { created += 1; return origCreate(tag) }
+  const imgRef = stageA.refs.img
+  const beadsRef = stageA.refs.beads
+  const cardRef = stageA.refs.card
+  assert.equal(stageA.park(), true, '可见欢迎页舞台 park() 必须成功暂存')
+  assert.equal(runtime.bookStage, null, 'park 后当前舞台必须清空')
+  assert.equal(stageA.visible, false, '暂存期间必须停止 RAF/隐藏')
+  const parkTask = parkTasks.find((t) => t.at === 150 && !t.cancelled)
+  assert.ok(parkTask, 'park 必须安排 150ms 自动回收定时器')
+
+  const hostB = makeNode('div')
+  const stageB = runtime.mountBook(hostB)
+  assert.equal(stageB, stageA, '紧接着 mountBook 必须复用同一温热舞台对象')
+  assert.equal(runtime.bookStage, stageA)
+  assert.equal(created, 0, '复用温热舞台不得创建任何新 DOM / 图片 / 画布')
+  assert.equal(stageB.refs.img, imgRef, '已解码封面 img 必须原样保留')
+  assert.equal(stageB.refs.beads, beadsRef, '已分配 beads 画布必须原样保留')
+  assert.equal(stageB.refs.card, cardRef)
+  assert.equal(hostB.children.includes(stageA.el), true, '书页 DOM 必须原地搬进新宿主')
+  assert.equal(stageA.el.parentNode, hostB)
+  assert.equal(parkTask.cancelled, true, 'adopt 后必须取消 150ms 回收定时器')
+  doc.createElement = origCreate
+
+  // 未接管：150ms 定时器到期必须自动 dispose 回收
+  stageA.park()
+  const timeoutTask = parkTasks.filter((t) => t.at === 150 && !t.cancelled).pop()
+  assert.ok(timeoutTask, '第二次 park 必须有新的 150ms 回收任务')
+  timeoutTask.fn()
+  assert.equal(stageA.el.removed, true, '150ms 未被接管必须自动销毁并移除 DOM，避免泄漏')
+  assert.equal(runtime.bookStage, null)
+
+  // 插件禁用/运行时销毁时暂存舞台也必须零残留
+  const hostC = makeNode('div')
+  const stageC = runtime.mountBook(hostC)
+  stageC.setVisible(true)
+  assert.equal(stageC.park(), true)
+  runtime.dispose()
+  assert.equal(stageC.el.removed, true, 'dispose 必须一并回收暂存中的温热舞台')
+})
+
+check('起手性能：樱花离屏精灵空闲预热（250ms/requestIdleCallback），转场首帧零离屏 canvas 分配', () => {
+  const { TRANSITION_TIMELINE, mountXilianThemeRuntime } = themeRuntimeMod
+
+  // a) 无 requestIdleCallback / window.setTimeout：走注入时钟 250ms 预热
+  {
+    const { doc, body } = makeThemeDom()
+    const tasks = []
+    const clock = {
+      setTimeout(fn, delay) { tasks.push({ fn, at: delay }); return tasks.length },
+      clearTimeout() {},
+    }
+    const frames = []
+    const win = {
+      innerWidth: 1000,
+      innerHeight: 700,
+      devicePixelRatio: 1,
+      matchMedia: () => ({ matches: false }),
+      requestAnimationFrame: (cb) => { frames.push(cb); return frames.length },
+      cancelAnimationFrame: () => {},
+    }
+    const runtime = mountXilianThemeRuntime({ document: doc, window: win, scheduler: clock })
+    assert.equal(runtime.petalSpritesReady, false, '挂载时樱花精灵尚未构建（不阻塞首屏）')
+    const prewarmTask = tasks.find((t) => t.at === 250)
+    assert.ok(prewarmTask, '必须安排 250ms 空闲预热任务')
+    prewarmTask.fn()
+    assert.equal(runtime.petalSpritesReady, true, '250ms 预热后 3 档樱花精灵必须就绪')
+
+    let created = 0
+    const origCreate = doc.createElement
+    doc.createElement = (tag) => { created += 1; return origCreate(tag) }
+    assert.equal(runtime.triggerTransition(), true)
+    frames.length = 0
+    tasks.find((t) => t.at === TRANSITION_TIMELINE.light.overlayStartMs).fn()
+    const canvas = findTransitionEl(body, 'xl-transition-canvas')
+    const base = performance.now()
+    frames.pop()(base)
+    frames.pop()(base + 220)
+    assert.ok(canvas.ctx.calls.includes('drawImage'), '预热后转场帧直接 drawImage 绘制花瓣')
+    assert.equal(created, 0, '转场首帧不得再分配任何离屏 canvas（精灵已预热）')
+    doc.createElement = origCreate
+    runtime.dispose()
+  }
+
+  // b) requestIdleCallback 优先；未触发前 dispose 要取消回调
+  {
+    const { doc } = makeThemeDom()
+    let idleCb = null
+    let cancelledIdle = null
+    const win = {
+      innerWidth: 900,
+      innerHeight: 700,
+      devicePixelRatio: 1,
+      matchMedia: () => ({ matches: false }),
+      requestAnimationFrame: () => 1,
+      cancelAnimationFrame: () => {},
+      requestIdleCallback(cb) { idleCb = cb; return 77 },
+      cancelIdleCallback(id) { cancelledIdle = id },
+    }
+    const runtime = mountXilianThemeRuntime({ document: doc, window: win })
+    assert.equal(runtime.petalSpritesReady, false)
+    assert.ok(idleCb, '有 requestIdleCallback 时必须优先使用空闲回调预热')
+    idleCb({ didTimeout: false, timeRemaining: () => 8 })
+    assert.equal(runtime.petalSpritesReady, true, '空闲回调执行后精灵必须就绪')
+    runtime.dispose()
+
+    let idleCb2 = null
+    const win2 = { ...win, requestIdleCallback(cb) { idleCb2 = cb; return 88 }, cancelIdleCallback(id) { cancelledIdle = id } }
+    const runtime2 = mountXilianThemeRuntime({ document: doc, window: win2 })
+    assert.ok(idleCb2)
+    runtime2.dispose()
+    assert.equal(cancelledIdle, 88, 'dispose 必须取消尚未执行的空闲预热回调')
+  }
+})
+
+check('起手性能：插槽层卸载可见欢迎页调用 stage.park() 温热接力，旧会话卸载仍直接 dispose', () => {
+  const clientCode = readFileSync(new URL('../packages/pet-theme/client.js', import.meta.url), 'utf8')
+  let spec = null
+  const sandboxWin = { __ModuleLoader__: { load(value) { spec = value } } }
+  vmMod.runInNewContext(clientCode, { window: sandboxWin, console })
+  const clientExports = spec.factory(() => ({}))
+  const calls = []
+  const makeStage = () => ({
+    setVisible(value) { calls.push(['visible', value]) },
+    park() { calls.push(['park']) },
+    dispose() { calls.push(['dispose']) },
+  })
+  sandboxWin.__XILIAN_THEME_INSTANCE__ = {
+    mountBook() { calls.push(['mount']); return makeStage() },
+    triggerTransition() { calls.push(['trigger']); return true },
+  }
+  const makeRenderer = () => {
+    const hooks = []
+    let cursor = 0
+    const React = {
+      createElement(type, props, ...children) {
+        const node = { type, props: props || {}, children }
+        const ref = node.props.ref
+        if (ref && typeof ref === 'object') {
+          ref.current = { className: node.props.className || '', closest: () => null }
+        }
+        return node
+      },
+      useRef(init) {
+        const index = cursor++
+        if (!hooks[index]) hooks[index] = { current: init }
+        return hooks[index]
+      },
+      useLayoutEffect(fn, deps) {
+        const index = cursor++
+        const prev = hooks[index]
+        const changed = !prev || !prev.deps || deps.some((value, i) => value !== prev.deps[i])
+        if (changed) hooks[index] = { fn, deps }
+      },
+    }
+    const render = (Component, props) => {
+      cursor = 0
+      const tree = Component(props)
+      for (const hook of hooks) {
+        if (hook && hook.fn) {
+          hook.cleanup = hook.fn()
+          hook.fn = undefined
+        }
+      }
+      return tree
+    }
+    const unmount = () => {
+      for (const hook of hooks) {
+        if (hook && typeof hook.cleanup === 'function') hook.cleanup()
+        if (hook) hook.cleanup = undefined
+      }
+      hooks.length = 0
+    }
+    return { React, render, unmount }
+  }
+
+  sandboxWin.__XILIAN_THEME_HERO_STATE__ = { pending: false, active: false }
+  const r1 = makeRenderer()
+  const Layer1 = clientExports.createBookLayer(r1.React)
+  r1.render(Layer1, { hero: true, children: 'CHILD' })
+  calls.length = 0
+  r1.unmount()
+  assert.ok(calls.some((c) => c[0] === 'park'), '可见欢迎页卸载必须调用 park() 暂存温热舞台')
+  assert.equal(calls.some((c) => c[0] === 'dispose'), false, '温热卸载时不得立刻 dispose 丢弃已解码舞台')
+
+  sandboxWin.__XILIAN_THEME_HERO_STATE__ = { pending: false, active: false }
+  const r2 = makeRenderer()
+  const Layer2 = clientExports.createBookLayer(r2.React)
+  r2.render(Layer2, { hero: false, children: 'CHILD' })
+  calls.length = 0
+  r2.unmount()
+  assert.ok(calls.some((c) => c[0] === 'dispose'), '旧会话卸载必须继续直接 dispose（不得 park 滞留）')
+  assert.equal(calls.some((c) => c[0] === 'park'), false)
+})
+
+check('起手性能 v21：缓存 paneRect 零同步回流、prepareOpening 不重画已绘纹理、双 rAF、画布预分配', () => {
+  const { mountXilianThemeRuntime } = themeRuntimeMod
+  const { doc, body, makeNode } = makeThemeDom()
+  const pane = makeNode('div')
+  pane.className = 'mP3x-q_centerCol'
+  pane.isPane = true
+  const paneRect = { left: 280, top: 40, width: 1002, height: 782, right: 1282, bottom: 822, x: 280, y: 40 }
+  pane.getBoundingClientRect = () => { paneRectCalls += 1; return paneRect }
+  const chat = makeNode('div')
+  chat.closest = (selector) => (selector.includes('centerCol') ? pane : null)
+  let queryCalls = 0
+  let paneRectCalls = 0
+  let styleCalls = 0
+  doc.querySelector = (selector) => {
+    queryCalls += 1
+    if (selector === '[data-conversation-content][data-conversation-region="chat"]'
+      || selector === '[data-conversation-region="chat"]') return chat
+    if (selector === '[class*="centerCol"]') return pane
+    return null
+  }
+  const rafQueue = []
+  const win = {
+    innerWidth: 1282,
+    innerHeight: 822,
+    devicePixelRatio: 2,
+    matchMedia: () => ({ matches: false }),
+    requestAnimationFrame: (cb) => { rafQueue.push(cb); return rafQueue.length },
+    cancelAnimationFrame: () => {},
+    getComputedStyle: (el) => { styleCalls += 1; return { borderRadius: el === pane ? '16px 0px 0px' : '0px' } },
+  }
+  const runtime = mountXilianThemeRuntime({ document: doc, window: win })
+  const host = makeNode('div')
+  const stage = runtime.mountBook(host)
+  let stageRectCalls = 0
+  stage.el.getBoundingClientRect = () => {
+    stageRectCalls += 1
+    return { left: 636.96, top: 87.33, width: 287.66, height: 354.5, right: 924.62, bottom: 441.83, x: 636.96, y: 87.33 }
+  }
+  stage.setVisible(true)
+  assert.equal(stage.hasPaintedFrame, true, '欢迎页首帧同步绘制后必须标记 hasPaintedFrame')
+  const canvasEl = findTransitionEl(body, 'xl-transition-canvas')
+  assert.equal(canvasEl.width, 1503, 'refreshPaneCache 更新 lastPaneRect 时须按 paneRect×DPR1.5 预分配画布宽')
+  assert.equal(canvasEl.height, 1173, 'refreshPaneCache 更新 lastPaneRect 时须按 paneRect×DPR1.5 预分配画布高')
+  stage.setVisible(false)
+  rafQueue.length = 0
+
+  const beadsCallsBefore = stage.refs.beads.ctx.calls.length
+  stage.refs.sun.style.props.transform = 'PRE_OPEN_FRAME'
+  queryCalls = 0
+  paneRectCalls = 0
+  styleCalls = 0
+  stageRectCalls = 0
+  let widthSets = 0
+  let canvasWidth = canvasEl.width
+  Object.defineProperty(canvasEl, 'width', {
+    configurable: true,
+    get() { return canvasWidth },
+    set(value) { widthSets += 1; canvasWidth = value },
+  })
+
+  assert.equal(runtime.triggerTransition(), true)
+  assert.equal(queryCalls, 0, '缓存命中时 trigger 不得 querySelector')
+  assert.equal(paneRectCalls, 0, '缓存命中时 trigger 不得对主区域 getBoundingClientRect')
+  assert.equal(styleCalls, 0, '缓存命中时 trigger 不得 getComputedStyle')
+  assert.equal(stageRectCalls, 0, '双 rAF 路径 trigger 不得 forceReflow/publishRect 测量书页')
+  assert.equal(stage.refs.beads.ctx.calls.length, beadsCallsBefore, 'prepareOpening 复用现成纹理，不得同步重画 drawFrameArt')
+  assert.equal(stage.refs.sun.style.props.transform, 'PRE_OPEN_FRAME', 'prepareOpening 不得重写书页帧')
+  assert.equal(widthSets, 0, '画布预分配后 trigger 不得再次分配大纹理')
+  assert.equal(stage.visible, true, 'prepareOpening 后书页立即可见（保留现有帧）')
+  assert.equal(stage.isOpening(), false, '双 rAF 第一拍前必须保持合上态')
+  assert.equal(rafQueue.length, 1, 'prepareOpening 不排书页 RAF，首拍只排 playOpen rAF1')
+  const perf0 = runtime.lastTransitionPerf
+  assert.ok(perf0 && perf0.mode === 'light', 'trigger 必须初始化 lastTransitionPerf')
+  assert.deepEqual(Object.keys(perf0).sort(),
+    ['firstOverlayMs', 'frames', 'maxFrameGapAtMs', 'maxFrameGapMs', 'mode', 'raf1Ms', 'raf2Ms'],
+    'lastTransitionPerf 只记录 mode + 6 个数字')
+  rafQueue.splice(0, rafQueue.length).forEach((cb) => cb())
+  assert.equal(stage.isOpening(), false, '双 rAF 第一拍后仍不得 playOpen')
+  assert.ok(Number.isFinite(runtime.lastTransitionPerf.raf1Ms) && runtime.lastTransitionPerf.raf1Ms >= 0)
+  assert.equal(rafQueue.length, 1, '第一拍必须排入第二拍 rAF')
+  rafQueue.splice(0, rafQueue.length).forEach((cb) => cb())
+  assert.equal(stage.isOpening(), true, '双 rAF 第二拍后才推起 3D 翻书')
+  assert.ok(Number.isFinite(runtime.lastTransitionPerf.raf2Ms) && runtime.lastTransitionPerf.raf2Ms >= 0)
+  runtime.dispose()
+})
+
+check('起手性能 v21：lastTransitionPerf 帧耗时统计与 client 诊断字段接线', () => {
+  const { TRANSITION_TIMELINE, mountXilianThemeRuntime } = themeRuntimeMod
+  const { doc } = makeThemeDom()
+  const tasks = []
+  const clock = {
+    setTimeout(fn, delay) { tasks.push({ fn, at: delay }); return tasks.length },
+    clearTimeout() {},
+  }
+  const frames = []
+  const win = {
+    innerWidth: 1000,
+    innerHeight: 700,
+    devicePixelRatio: 1,
+    matchMedia: () => ({ matches: false }),
+    requestAnimationFrame: (cb) => { frames.push(cb); return frames.length },
+    cancelAnimationFrame: () => {},
+  }
+  const runtime = mountXilianThemeRuntime({ document: doc, window: win, scheduler: clock })
+  assert.equal(runtime.lastTransitionPerf, null, '未转场前 lastTransitionPerf 必须为 null')
+  assert.equal(runtime.triggerTransition(), true)
+  frames.length = 0
+  tasks.find((t) => t.at === TRANSITION_TIMELINE.light.overlayStartMs).fn()
+  const base = performance.now() + 1000
+  frames.pop()(base)
+  frames.pop()(base + 16)
+  frames.pop()(base + 96)
+  const perf = runtime.lastTransitionPerf
+  assert.equal(perf.mode, 'light')
+  assert.equal(perf.frames, 3, 'frames 必须统计覆盖层实际渲染帧数')
+  assert.equal(perf.maxFrameGapMs, 80, 'maxFrameGapMs 必须取相邻 RAF 最大间隔（96-16=80ms）')
+  assert.equal(perf.maxFrameGapAtMs, 96, 'maxFrameGapAtMs 必须记录最大间隔发生时的 elapsed 时刻（96ms）')
+  assert.ok(Number.isFinite(perf.firstOverlayMs) && perf.firstOverlayMs >= 0,
+    'firstOverlayMs 必须为有限非负毫秒数')
+  assert.equal(perf.raf1Ms, 0, '假时钟路径未走 rAF，raf1Ms 保持 0')
+  assert.equal(perf.raf2Ms, 0)
+  const clientCode = readFileSync(new URL('../packages/pet-theme/client.js', import.meta.url), 'utf8')
+  assert.ok(clientCode.includes('lastTransitionPerf: window.__XILIAN_THEME_INSTANCE__'),
+    'lastClientDiag payload 必须包含 lastTransitionPerf 字段')
+  runtime.dispose()
+})
+
+
+check('转场流畅度 v25：移除 xl-transition-shield（消除 swap 前集中补画尖峰），保留 onTransitionEnd 异步上报含 maxFrameGapAtMs', () => {
+  const { TRANSITION_TIMELINE, mountXilianThemeRuntime } = themeRuntimeMod
+  const css = themeCssMod.buildThemeCss()
+  assert.equal(css.includes('xl-transition-shield'), false, 'CSS 不得再用 xl-transition-shield 延后绘制导致转场中段 450ms 补画尖峰')
+
+  const { doc, body } = makeThemeDom()
+  const tasks = []
+  const clock = {
+    setTimeout(fn, delay) { tasks.push({ fn, at: delay }); return tasks.length },
+    clearTimeout() {},
+  }
+  const frames = []
+  const win = {
+    innerWidth: 900,
+    innerHeight: 700,
+    devicePixelRatio: 1,
+    matchMedia: () => ({ matches: false }),
+    requestAnimationFrame: (cb) => { frames.push(cb); return frames.length },
+    cancelAnimationFrame: () => {},
+  }
+  const ended = []
+  const runtime = mountXilianThemeRuntime({
+    document: doc,
+    window: win,
+    scheduler: clock,
+    onTransitionEnd: (perf) => ended.push(perf),
+  })
+  assert.equal(runtime.triggerTransition(), true)
+  assert.equal(body.classList.contains('xl-transition-shield'), false, 'trigger 不得给 body 添加 xl-transition-shield')
+  assert.equal(runtime.lastTriggerSource, 'hero', 'trigger 默认 source 必须保持 hero')
+  const tl = TRANSITION_TIMELINE.light
+  assert.equal(tasks.some((t) => t.at === Math.max(0, tl.swapAtMs - 120)), false, '不得安排 swapAtMs - 120ms 的 shield 解除定时器')
+
+  frames.length = 0
+  tasks.find((t) => t.at === tl.overlayStartMs).fn()
+  const base = performance.now() + 2000
+  frames.pop()(base)
+  frames.pop()(base + 20)
+  frames.pop()(base + 140)
+  tasks.find((t) => t.at === tl.endMs).fn()
+  assert.equal(ended.length, 0, 'finishTransition 同步阶段不得回调 onTransitionEnd（必须异步）')
+  const zeroTask = tasks.find((t) => t.at === 0)
+  assert.ok(zeroTask, 'finishTransition 必须排入 0ms 异步 onTransitionEnd 回调')
+  zeroTask.fn()
+  assert.equal(ended.length, 1, 'onTransitionEnd 必须异步回调一次 perf')
+  assert.deepEqual(Object.keys(ended[0]).sort(),
+    ['firstOverlayMs', 'frames', 'maxFrameGapAtMs', 'maxFrameGapMs', 'mode', 'raf1Ms', 'raf2Ms'])
+  assert.equal(ended[0].mode, 'light')
+  assert.equal(ended[0].frames, 3)
+  assert.equal(ended[0].maxFrameGapMs, 120)
+  assert.equal(ended[0].maxFrameGapAtMs, 140)
+  runtime.dispose()
+})
+
+check('起手性能 v23：client 移除 intent 捕获监听，转场结束用 onTransitionEnd 轻量补报 diag', () => {
+  const clientCode = readFileSync(new URL('../packages/pet-theme/client.js', import.meta.url), 'utf8')
+  assert.equal(clientCode.includes('isSessionIntentTarget'), false, '必须彻底移除 v22 intent 白名单逻辑')
+  assert.equal(clientCode.includes('INTENT_HOLD_MS'), false, '必须彻底移除 v22 45ms hold 逻辑')
+  assert.equal(clientCode.includes("addEventListener('pointerdown'"), false, '不得再挂 pointerdown 捕获监听')
+  assert.ok(clientCode.includes('onTransitionEnd:'), 'materialize 必须向 runtime 注入 onTransitionEnd 回调')
+  assert.ok(clientCode.includes('transitionReport: true'), '转场后补报 payload 必须带 transitionReport 标记')
+  assert.ok(clientCode.includes('lastTransitionPerf: perf ||'), '转场后补报必须带 lastTransitionPerf')
+  assert.ok(clientCode.includes('stageFlow: inst ? inst.stageFlow : null'), '转场后补报必须带 stageFlow')
+  assert.ok(clientCode.includes('lastTriggerSource: inst ? inst.lastTriggerSource'), '转场后补报必须带 lastTriggerSource')
+})
+
+check('亮色按钮配色 v24：发送/停止与标签高亮统一樱粉、新会话与发送按钮配珠光渐变且不污染暗色/折叠栏', () => {
+  const { LIGHT_TOKENS, DARK_TOKENS, buildOverrideTokenMap } = themeTokensMod
+  assert.equal(LIGHT_TOKENS['--dsw-alias-button-info-fill'], '#e582a2', '亮色发送/停止按钮 info-fill 必须是樱粉（不再残留蓝 #4c95d6）')
+  assert.equal(LIGHT_TOKENS['--dsw-alias-button-info-hover'], '#d86e91', '亮色 info-hover 必须是深樱粉')
+  assert.equal(LIGHT_TOKENS['--dsw-alias-state-business-primary'], '#e582a2', '亮色标签页下划线/焦点环 business-primary 必须是樱粉')
+  assert.equal(LIGHT_TOKENS['--dsw-alias-state-business-tertiary'], 'rgba(229, 130, 162, 0.13)', '亮色 business-tertiary 必须是樱粉透明')
+  assert.equal(LIGHT_TOKENS['--dsw-alias-button-contrast-fill'], '#8d72c9', '亮色 contrast 按钮应为柔和忆紫，不再用近黑')
+  assert.notEqual(DARK_TOKENS['--dsw-alias-button-info-fill'], '#e582a2', '暗色按钮仍保持 δ-me13 钢蓝体系，不得被亮色樱粉污染')
+
+  const map = buildOverrideTokenMap()
+  assert.equal(map['--dsw-alias-button-info-fill'].light, '#e582a2')
+  assert.equal(map['--dsw-alias-state-business-primary'].light, '#e582a2')
+
+  const css = themeCssMod.buildThemeCss()
+  assert.ok(css.includes('body:not([data-ds-dark-theme]) button[class*="newSession"]'), '亮色宽侧栏「新会话」按钮必须配珠光渐变')
+  assert.ok(css.includes('body:not([data-ds-dark-theme]) [class*="collapsed"] button[class*="newSession"]'), '折叠侧栏「新会话」图标必须保持透明底不抢标题栏')
+  assert.ok(css.includes('body:not([data-ds-dark-theme]) [data-composer-seat] button[class*="primary"]'), '亮色发送/停止按钮必须配珠光渐变')
+  assert.ok(css.includes('background: var(--xl-brand-grad);'), '亮色主按钮必须使用 --xl-brand-grad 珠光渐变')
+})
+
+await checkAsync('亮色开屏动画 v26：Host 提供 letter-portrait.webp 与 splash.js，亮色首启触发、暗色/重入/reduced-motion 跳过、支持跳过与卸载零残留', async () => {
+  const splashMod = await import(new URL('../packages/pet-theme/splash.js', import.meta.url))
+  const { shouldPlayStartupSplash, mountStartupSplash, SPLASH_STORAGE_KEY, SPLASH_PORTRAIT_FILE } = splashMod
+
+  // 1) WebP 资产与魔数校验（RIFF....WEBP）
+  const webpBuf = readFileSync(new URL(`../packages/pet-theme/assets/${SPLASH_PORTRAIT_FILE}`, import.meta.url))
+  assert.ok(webpBuf.length > 50000, 'letter-portrait.webp 体积异常过小')
+  assert.equal(webpBuf.subarray(0, 4).toString('ascii'), 'RIFF', '必须是合法 RIFF WebP 头')
+  assert.equal(webpBuf.subarray(8, 12).toString('ascii'), 'WEBP', '必须是合法 WEBP 标识')
+
+  // 2) shouldPlayStartupSplash 纯函数行为断言
+  const memStore = new Map()
+  const storage = {
+    getItem: (k) => (memStore.has(k) ? memStore.get(k) : null),
+    setItem: (k, v) => memStore.set(k, String(v)),
+  }
+  assert.equal(shouldPlayStartupSplash({ mode: 'light', storage }), true, '亮色首次启动必须允许播放开屏动画')
+  assert.equal(shouldPlayStartupSplash({ mode: 'dark', storage }), true, '暗色首次启动必须允许播放 δ-me13 终端开屏动画')
+  assert.equal(shouldPlayStartupSplash({ mode: 'unknown', storage }), false, '未知模式不得播放开屏动画')
+  assert.equal(shouldPlayStartupSplash({ mode: 'light', reducedMotion: true, storage }), false, 'reduced-motion 必须跳过开屏')
+  assert.equal(shouldPlayStartupSplash({ mode: 'light', enableSplash: false, storage }), false, 'enableSplash=false 必须跳过开屏')
+  assert.equal(shouldPlayStartupSplash({ mode: 'light', enableMotion: false, storage }), false, 'enableMotion=false 必须跳过开屏')
+  assert.equal(shouldPlayStartupSplash({ mode: 'light', win: { __XILIAN_THEME_SPLASH_PLAYED__: true }, storage }), false, '同窗口已播放过必须跳过')
+  memStore.set(SPLASH_STORAGE_KEY, '1')
+  assert.equal(shouldPlayStartupSplash({ mode: 'light', storage }), false, 'sessionStorage 已记录播放过必须跳过')
+  assert.equal(shouldPlayStartupSplash({ mode: 'dark', force: true, storage }), true, 'force:true 必须允许手动重播')
+
+  // 3) 挂载、标记已播、点击跳过、淡出清理与卸载零残留
+  memStore.clear()
+  const { doc, body } = makeThemeDom()
+  const tasks = []
+  const clock = {
+    setTimeout(fn, delay) { tasks.push({ fn, at: delay }); return tasks.length },
+    clearTimeout() {},
+  }
+  const win = { innerWidth: 1280, innerHeight: 800, devicePixelRatio: 1, matchMedia: () => ({ matches: false }), sessionStorage: storage }
+  const doneReasons = []
+  const handle = mountStartupSplash({
+    document: doc,
+    window: win,
+    assetBase: '/xilian-theme/assets',
+    scheduler: clock,
+    storage,
+    onDone: (reason) => doneReasons.push(reason),
+  })
+  assert.equal(handle.active, true)
+  assert.equal(memStore.get(SPLASH_STORAGE_KEY), undefined, '尚未播完/跳过前不得提前锁死 sessionStorage（防启动期 dispose 误杀下一实例）')
+  assert.equal(win.__XILIAN_THEME_SPLASH_PLAYED__, undefined)
+  assert.ok(body.children.includes(handle.el), '开屏浮层必须挂进 document.body')
+  handle.skip()
+  assert.equal(handle.el.classList.contains('xl-splash-leaving'), true, 'skip 后必须添加淡出类')
+  const fadeTask = tasks.find((t) => t.at === 280)
+  assert.ok(fadeTask, 'skip 必须安排 280ms 淡出收尾定时器')
+  fadeTask.fn()
+  assert.equal(handle.active, false)
+  assert.equal(memStore.get(SPLASH_STORAGE_KEY), '1', '用户跳过或播完后必须写入 sessionStorage 防同窗重复播')
+  assert.equal(win.__XILIAN_THEME_SPLASH_PLAYED__, true)
+  assert.equal(handle.el.removed, true, '淡出完成后必须移除开屏浮层 DOM')
+  assert.deepEqual(doneReasons, ['skip'])
+
+  // 3b) v28 竞态护栏：启动期前一个实例被 dispose 时，不得写死 SPLASH_PLAYED，确保下一实例能正常开屏
+  memStore.clear()
+  const winRace = { innerWidth: 1280, innerHeight: 800, devicePixelRatio: 1, matchMedia: () => ({ matches: false }), sessionStorage: storage }
+  const raceHandle = mountStartupSplash({
+    document: doc,
+    window: winRace,
+    assetBase: '/xilian-theme/assets',
+    scheduler: clock,
+    storage,
+  })
+  raceHandle.dispose()
+  assert.equal(memStore.get(SPLASH_STORAGE_KEY), undefined, 'dispose 中止不得写死 sessionStorage')
+  assert.equal(winRace.__XILIAN_THEME_SPLASH_PLAYED__, undefined, 'dispose 中止不得写死 window 标记')
+  assert.equal(shouldPlayStartupSplash({ mode: 'light', win: winRace, storage }), true, '前一实例 dispose 后下一实例必须仍可触发开屏')
+  const bootInj = themeHostMod.buildIndexInjections(themeHostMod.normalizeThemeConfig())
+  assert.ok(bootInj[1].text.includes('autoSplash: false'), 'index-inject 兜底引导脚本必须传 autoSplash: false，把开屏交给 client.js 统一播')
+
+  // 4) runtime.playSplash 与 dispose 零残留
+  const dom2 = makeThemeDom()
+  const win2 = {
+    innerWidth: 1280, innerHeight: 800, devicePixelRatio: 1,
+    matchMedia: () => ({ matches: false }),
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+  }
+  const rt = themeRuntimeMod.mountXilianThemeRuntime({ document: dom2.doc, window: win2, scheduler: clock })
+  assert.equal(rt.splashActive, false)
+  assert.equal(rt.playSplash({ force: true }), true, 'runtime.playSplash({ force: true }) 必须成功拉起开屏')
+  assert.equal(rt.splashActive, true)
+  rt.dispose()
+  assert.equal(rt.splashActive, false, 'runtime.dispose() 必须立即中止并清理开屏浮层')
+  assert.equal(dom2.body.children.some((el) => el.className === 'xl-splash-overlay'), false, 'dispose 后 body 不得残留开屏浮层')
+
+  // 5) CSS 与打包后的 client.js 接线
+  const css = themeCssMod.buildThemeCss()
+  assert.ok(css.includes('.xl-splash-overlay') && css.includes('.xl-splash-leaving') && css.includes('.xl-splash-skip'),
+    '主题样式表必须包含开屏浮层、淡出与跳过按钮规则')
+  const clientCode = readFileSync(new URL('../packages/pet-theme/client.js', import.meta.url), 'utf8')
+  assert.ok(clientCode.includes('mountStartupSplash') && clientCode.includes('playSplash') && clientCode.includes('lastSplashDiag'),
+    '打包后的 client.js 必须包含开屏动画模块、playSplash 与 lastSplashDiag 诊断上报')
+
+  // 6) v27 防白屏护栏：资源加载失败/超时前绝不把空白浮层挂上 body；画完首帧才挂载，且有绝对看门狗
+  const domFail = makeThemeDom()
+  class FailImage {
+    set src(v) { this._src = v; queueMicrotask(() => this.onerror && this.onerror()) }
+  }
+  const failDone = []
+  const failWin = { Image: FailImage, matchMedia: () => ({ matches: false }) }
+  mountStartupSplash({
+    document: domFail.doc,
+    window: failWin,
+    assetBase: '/xilian-theme/assets',
+    onDone: (reason, d) => failDone.push({ reason, d }),
+  })
+  assert.equal(domFail.body.children.length, 0, '图片未就绪前绝不得把空白开屏浮层挂到 body（防白屏）')
+  await new Promise((r) => setTimeout(r, 20))
+  assert.equal(domFail.body.children.length, 0, '图片加载失败时浮层必须始终未挂载（零白屏）')
+  assert.equal(failDone.length, 1)
+  assert.equal(failDone[0].reason, 'error')
+  assert.ok(failDone[0].d.error.includes('load:'), '失败诊断必须带具体错误原因')
+
+  // 7) v29 Illegal invocation 防线：模拟 Chromium 严格检查 setTimeout/clearTimeout 的 this 绑定
+  const origSetTimeout = globalThis.setTimeout
+  const origClearTimeout = globalThis.clearTimeout
+  let strictCalls = 0
+  globalThis.setTimeout = function strictSetTimeout(fn, ms) {
+    if (this !== globalThis && this !== undefined) throw new TypeError('Illegal invocation')
+    strictCalls += 1
+    return origSetTimeout(fn, ms)
+  }
+  globalThis.clearTimeout = function strictClearTimeout(id) {
+    if (this !== globalThis && this !== undefined) throw new TypeError('Illegal invocation')
+    return origClearTimeout(id)
+  }
+  try {
+    const domStrict = makeThemeDom()
+    const hStrict = mountStartupSplash({
+      document: domStrict.doc,
+      window: { Image: FailImage, matchMedia: () => ({ matches: false }) },
+      assetBase: '/xilian-theme/assets',
+    })
+    assert.ok(strictCalls >= 1, '开屏必须能通过严格 this 校验的 setTimeout 安排超时看门狗')
+    hStrict.dispose()
+  } finally {
+    globalThis.setTimeout = origSetTimeout
+    globalThis.clearTimeout = origClearTimeout
+  }
+
+  // 8) v30 顶替 DSH "HARNESS / Loading plugins..." 屏：index-inject 立即拉起独立窗口级单例，client.js 接管不打断、插件卸载才清理
+  memStore.clear()
+  const winActive = { __XILIAN_THEME_SPLASH__: { active: true } }
+  assert.equal(shouldPlayStartupSplash({ mode: 'light', win: winActive, storage }), false,
+    '当 index-inject 已在播放开屏（__XILIAN_THEME_SPLASH__.active）时，client.js 接管不得重复播放')
+  const domSingleton = makeThemeDom()
+  const winSingleton = { innerWidth: 1280, innerHeight: 800, devicePixelRatio: 1, matchMedia: () => ({ matches: false }), sessionStorage: storage }
+  const hSingleton = mountStartupSplash({
+    document: domSingleton.doc,
+    window: winSingleton,
+    assetBase: '/xilian-theme/assets',
+    scheduler: clock,
+    storage,
+  })
+  assert.equal(winSingleton.__XILIAN_THEME_SPLASH__, hSingleton, '开屏挂载后必须登记 window.__XILIAN_THEME_SPLASH__ 单例')
+  assert.equal(shouldPlayStartupSplash({ mode: 'light', win: winSingleton, storage }), false, '单例活跃期间不得再次触发开屏')
+  hSingleton.dispose()
+  assert.equal(winSingleton.__XILIAN_THEME_SPLASH__, undefined, '开屏销毁后必须清空 window.__XILIAN_THEME_SPLASH__')
+  assert.ok(bootInj[1].text.includes(`/splash.js?v=${themeHostMod.CODE_REVISION}`),
+    'index-inject 必须在 Loading plugins 阶段立即加载 /splash.js 顶替加载屏')
+  assert.ok(bootInj[1].text.includes('dsThemeSource') && bootInj[1].text.includes('mountStartupSplash'),
+    'index-inject 必须识别暗色主题并在亮色下立即调用 mountStartupSplash')
+  assert.ok(clientCode.includes('window.__XILIAN_THEME_SPLASH__'),
+    'client.js 必须在插件卸载/停用清理时一并销毁独立开屏单例')
+
+  // 9) v31 消除短暂 loading 闪烁 + 消除动画卡顿（零 shadowBlur、零 per-frame createPattern）
+  assert.ok(css.includes('html.xl-splash-booting'), '样式表必须包含启动零闪烁帷幕规则 html.xl-splash-booting')
+  assert.ok(bootInj[1].text.includes('xl-splash-booting') && bootInj[1].text.includes('1800'),
+    'index-inject 必须同步挂 xl-splash-booting 帷幕并配 1800ms 硬超时兜底')
+  const splashEngineSrc = readFileSync(new URL('../packages/pet-theme/splash-engine.js', import.meta.url), 'utf8')
+  const splashWorkerSrc = readFileSync(new URL('../packages/pet-theme/splash-worker.js', import.meta.url), 'utf8')
+  assert.equal(/\.shadowBlur\s*=/.test(splashEngineSrc), false,
+    'splash-engine.js 逐帧渲染不得使用 shadowBlur（Chromium Skia 高斯模糊会导致明显卡顿）')
+  // 行为验证：开屏挂载后必须主动撤除 html.xl-splash-booting 帷幕
+  const domCurtain = makeThemeDom()
+  const removedClasses = []
+  domCurtain.doc.documentElement = {
+    classList: { remove: (cls) => removedClasses.push(cls) },
+  }
+  const hCurtain = mountStartupSplash({
+    document: domCurtain.doc,
+    window: { innerWidth: 1280, innerHeight: 800, devicePixelRatio: 1, matchMedia: () => ({ matches: false }), sessionStorage: storage },
+    assetBase: '/xilian-theme/assets',
+    scheduler: clock,
+    storage,
+  })
+  assert.ok(removedClasses.includes('xl-splash-booting'), '开屏首帧挂载后必须立即撤除 html.xl-splash-booting 启动帷幕')
+  hCurtain.dispose()
+
+  // 10) v32 起播防卡顿：rag 轻量平铺（256x256）、breeze 零 Path2D clip+fillRect、稳帧起播门控与惰性烘焙
+  assert.ok(splashEngineSrc.includes('const rag = design(256, 256)'), '纸纹离屏画布必须缩至 256x256 轻量平铺')
+  assert.ok(splashEngineSrc.includes('smoothStreak >= 2') && splashEngineSrc.includes('ensureLettering') && splashEngineSrc.includes('ensureCover'),
+    '开屏引擎必须具备起播稳帧门控与中后段离屏惰性烘焙')
+  assert.equal(/if \(lock\.width > 3\)[\s\S]{0,120}c\.clip\(path\)/.test(splashEngineSrc), false,
+    'breeze 发丝渲染不得对复杂 Path2D 做逐丝 clip+pattern 填充（避免开场 2 秒掉帧）')
+
+  // 11) v33 OffscreenCanvas + Web Worker 离主线程渲染与失败自动回退主线程（真实行为测试）
+  assert.ok(splashWorkerSrc.includes('createImageBitmap') && splashWorkerSrc.includes('OffscreenCanvas'),
+    'splash-worker.js 必须在后台线程使用 createImageBitmap + OffscreenCanvas 渲染')
+  assert.ok(bootInj[1].text.includes(`/splash-worker.js?v=${themeHostMod.CODE_REVISION}`),
+    'index-inject 必须把带版本号的 splash-worker.js 地址传给 mountStartupSplash')
+  const domW = makeThemeDom()
+  const origCreateEl = domW.doc.createElement.bind(domW.doc)
+  const fakeOffscreen = { __offscreen: true }
+  domW.doc.createElement = (tag) => {
+    const el = origCreateEl(tag)
+    if (tag === 'canvas') el.transferControlToOffscreen = () => fakeOffscreen
+    return el
+  }
+  const workerInstances = []
+  class MockWorker {
+    constructor(url, opts) {
+      this.url = url
+      this.opts = opts
+      this.posted = []
+      this.terminated = false
+      workerInstances.push(this)
+    }
+    postMessage(data, transfer) { this.posted.push({ data, transfer }) }
+    terminate() { this.terminated = true }
+  }
+  const winW = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    devicePixelRatio: 1,
+    location: { href: 'dsh-app://app/' },
+    Worker: MockWorker,
+    matchMedia: () => ({ matches: false }),
+    sessionStorage: storage,
+  }
+  const hW = mountStartupSplash({
+    document: domW.doc,
+    window: winW,
+    assetBase: '/xilian-theme/assets',
+    workerUrl: '/xilian-theme/splash-worker.js?v=33',
+    storage,
+  })
+  assert.equal(workerInstances.length, 1, '支持 OffscreenCanvas + Worker 时必须优先启动渲染 Worker')
+  assert.equal(workerInstances[0].posted[0].data.type, 'init')
+  assert.equal(workerInstances[0].posted[0].transfer[0], fakeOffscreen, '必须通过 transfer list 移交 OffscreenCanvas 所有权')
+  assert.equal(hW.diag.mode, 'worker')
+  assert.equal(domW.body.children.length, 0, 'Worker 尚未报 ready 前不得提前挂载空白浮层')
+  workerInstances[0].onmessage({ data: { type: 'ready', diag: { loadMs: 42, frames: 1 } } })
+  assert.equal(domW.body.children.length, 1, 'Worker 绘完第 0 帧报 ready 后必须立即挂载浮层')
+  assert.equal(hW.diag.loadMs, 42)
+  hW.dispose()
+  assert.equal(workerInstances[0].terminated, true, 'dispose 必须立刻 terminate 后台 Worker 释放内存')
+
+  // 11b) Worker 启动失败时必须自动回退主线程（不白屏、不卡死）
+  const domW2 = makeThemeDom()
+  const origCreateEl2 = domW2.doc.createElement.bind(domW2.doc)
+  domW2.doc.createElement = (tag) => {
+    const el = origCreateEl2(tag)
+    if (tag === 'canvas') el.transferControlToOffscreen = () => ({ __offscreen: true })
+    return el
+  }
+  const failWorkers = []
+  class FailMockWorker {
+    constructor() { this.terminated = false; failWorkers.push(this) }
+    postMessage() {}
+    terminate() { this.terminated = true }
+  }
+  const hW2 = mountStartupSplash({
+    document: domW2.doc,
+    window: {
+      innerWidth: 1280, innerHeight: 800, devicePixelRatio: 1,
+      location: { href: 'dsh-app://app/' },
+      Worker: FailMockWorker,
+      Image: FailImage,
+      matchMedia: () => ({ matches: false }),
+    },
+    assetBase: '/xilian-theme/assets',
+  })
+  assert.equal(hW2.diag.mode, 'worker')
+  failWorkers[0].onerror({ message: 'blocked' })
+  assert.equal(failWorkers[0].terminated, true, 'Worker 报错后必须立刻终止')
+  assert.equal(hW2.diag.mode, 'main', 'Worker 启动失败必须自动回退到主线程渲染路径')
+  hW2.dispose()
+
+  // 12) v34 最新手书精修稿（quill-nib.part）：纯数学 sampleSvgPath（零 DOM/SVG 依赖，Worker 兼容）+ 褐紫羽尖墨色
+  const splashEngineMod = await import(new URL('../packages/pet-theme/splash-engine.js', import.meta.url))
+  assert.equal(splashEngineMod.QUILL_NIB.ink, '#614350', '手书精修稿墨色必须为褐紫 #614350')
+  assert.equal(splashEngineSrc.includes('createElementNS'), false,
+    'splash-engine.js 不得依赖 document.createElementNS（否则 OffscreenCanvas Web Worker 会抛错）')
+  const lineRes = splashEngineMod.sampleSvgPath('M0 0 L30 40', 1)
+  assert.ok(Math.abs(lineRes.length - 50) < 0.05, `直线 3-4-5 弧长应约 50，实得 ${lineRes.length}`)
+  assert.ok(Math.abs(lineRes.points[0].x) < 1e-6 && Math.abs(lineRes.points[0].y) < 1e-6)
+  const lastLinePt = lineRes.points[lineRes.points.length - 1]
+  assert.ok(Math.abs(lastLinePt.x - 30) < 1e-3 && Math.abs(lastLinePt.y - 40) < 1e-3)
+  const curveRes = splashEngineMod.sampleSvgPath('M7 72 C3 72 4 66 8 67 Q15 69 -2 86', 0.79)
+  assert.ok(curveRes.length > 20 && curveRes.points.length > 25, '贝塞尔组合路径采样必须产出足够均匀点集')
+  const lastCurvePt = curveRes.points[curveRes.points.length - 1]
+  assert.ok(Math.abs(lastCurvePt.x - (-2)) < 0.1 && Math.abs(lastCurvePt.y - 86) < 0.1, '贝塞尔终点坐标必须准确对齐')
+
+  // 13) v35 暗色 δ-me13 终端→如我所书（cursor-to-book.src + lumen-cover.part）双模开屏验证
+  const hvRes = splashEngineMod.sampleSvgPath('M1 0H19V39', 1)
+  assert.ok(Math.abs(hvRes.length - 57) < 0.1, `H/V 折线总长应约 57，实得 ${hvRes.length}`)
+  const lastHvPt = hvRes.points[hvRes.points.length - 1]
+  assert.ok(Math.abs(lastHvPt.x - 19) < 1e-3 && Math.abs(lastHvPt.y - 39) < 1e-3, 'H/V 折线终点必须准确落到 (19, 39)')
+  const splashDarkSrc = readFileSync(new URL('../packages/pet-theme/splash-dark-engine.js', import.meta.url), 'utf8')
+  assert.equal(splashDarkSrc.includes('document.createElement'), false, 'splash-dark-engine.js 不得依赖 DOM（确保 Worker 兼容）')
+  assert.equal(/\.shadowBlur\s*=/.test(splashDarkSrc), false, 'splash-dark-engine.js 不得使用 shadowBlur')
+  assert.ok(css.includes('.xl-splash-overlay.xl-splash-dark') && css.includes('html.xl-splash-booting[data-ds-theme-source="dark"]::before'),
+    '样式表必须包含暗色开屏浮层与暗色零闪烁启动帷幕规则')
+  const domDarkW = makeThemeDom()
+  const origCreateElDark = domDarkW.doc.createElement.bind(domDarkW.doc)
+  domDarkW.doc.createElement = (tag) => {
+    const el = origCreateElDark(tag)
+    if (tag === 'canvas') el.transferControlToOffscreen = () => ({ __offscreenDark: true })
+    return el
+  }
+  const darkWorkers = []
+  class DarkMockWorker {
+    constructor(url) { this.url = url; this.posted = []; this.terminated = false; darkWorkers.push(this) }
+    postMessage(data, transfer) { this.posted.push({ data, transfer }) }
+    terminate() { this.terminated = true }
+  }
+  const hDarkW = mountStartupSplash({
+    mode: 'dark',
+    document: domDarkW.doc,
+    window: {
+      innerWidth: 1280, innerHeight: 800, devicePixelRatio: 1,
+      location: { href: 'dsh-app://app/' },
+      Worker: DarkMockWorker,
+      matchMedia: () => ({ matches: false }),
+    },
+    assetBase: '/xilian-theme/assets',
+  })
+  assert.equal(darkWorkers.length, 1)
+  assert.equal(darkWorkers[0].posted[0].data.theme, 'dark', '暗色模式必须向 Worker 传入 theme: "dark"')
+  assert.ok(hDarkW.el.className.includes('xl-splash-dark'), '暗色开屏浮层必须带 xl-splash-dark 类防白边')
+  assert.equal(hDarkW.diag.theme, 'dark')
+  hDarkW.dispose()
+  assert.equal(darkWorkers[0].terminated, true)
+
+  // 14) v36 方案 A：100% 满屏视口适配 + 共享元素精准落位到真实欢迎页书本 + 错峰工作台揭幕
+  const st1440 = splashEngineMod.computeStageTransform(1440, 900)
+  assert.ok(Math.abs(st1440.scale - 1.2) < 1e-6 && Math.abs(st1440.offsetX) < 1e-6 && Math.abs(st1440.offsetY - 66) < 1e-6,
+    '1440x900 视口必须按 contain 1.2x 居中并偏移 offsetY=66')
+  const mapped = splashEngineMod.mapTargetToStage({ cx: 850, cy: 360, w: 240, h: 324 }, st1440)
+  assert.ok(Math.abs(mapped.x - 850 / 1.2) < 1e-4 && Math.abs(mapped.y - 245) < 1e-4 && Math.abs(mapped.w - 200) < 1e-4 && Math.abs(mapped.h - 270) < 1e-4,
+    '真实欢迎页书本坐标必须精确换算到逻辑舞台坐标系')
+  assert.ok(css.includes('object-fit: fill;') && css.includes('html.xl-splash-revealing'),
+    '样式表必须使用满屏 1:1 canvas 与 xl-splash-revealing 错峰揭幕动画')
+  // 行为验证：存在可见欢迎页 .xl-book-card 时，Worker init 必须带上 vpW/vpH/target；skip 时挂上 xl-splash-revealing
+  const domHandoff = makeThemeDom()
+  const revealClasses = []
+  domHandoff.doc.documentElement = {
+    classList: {
+      add: (cls) => revealClasses.push('+' + cls),
+      remove: (cls) => revealClasses.push('-' + cls),
+    },
+  }
+  domHandoff.doc.querySelector = (sel) => {
+    if (sel.includes('.xl-book-card')) {
+      return { getBoundingClientRect: () => ({ left: 730, top: 198, width: 240, height: 324 }) }
+    }
+    return null
+  }
+  const origCreateElHandoff = domHandoff.doc.createElement.bind(domHandoff.doc)
+  domHandoff.doc.createElement = (tag) => {
+    const el = origCreateElHandoff(tag)
+    if (tag === 'canvas') el.transferControlToOffscreen = () => ({ __offscreenHandoff: true })
+    return el
+  }
+  const handoffWorkers = []
+  class HandoffMockWorker {
+    constructor() { this.posted = []; this.terminated = false; handoffWorkers.push(this) }
+    postMessage(data, transfer) { this.posted.push({ data, transfer }) }
+    terminate() { this.terminated = true }
+  }
+  const hHandoff = mountStartupSplash({
+    mode: 'dark',
+    document: domHandoff.doc,
+    window: {
+      innerWidth: 1440, innerHeight: 900, devicePixelRatio: 1,
+      location: { href: 'dsh-app://app/' },
+      Worker: HandoffMockWorker,
+      matchMedia: () => ({ matches: false }),
+    },
+    assetBase: '/xilian-theme/assets',
+  })
+  const initMsg = handoffWorkers[0].posted[0].data
+  assert.equal(initMsg.vpW, 1440)
+  assert.equal(initMsg.vpH, 900)
+  assert.ok(initMsg.target && Math.abs(initMsg.target.cx - 850) < 1e-4 && Math.abs(initMsg.target.cy - 360) < 1e-4,
+    'Worker init 必须把真实欢迎页书本中心坐标传入以实现精准落位接力')
+  assert.equal(hHandoff.diag.targetLocked, true)
+  handoffWorkers[0].onmessage({ data: { type: 'ready', diag: { loadMs: 20, frames: 1 } } })
+  hHandoff.skip()
+  assert.ok(revealClasses.includes('+xl-splash-revealing'), '开屏淡出时必须给 html 挂 xl-splash-revealing 触发工作台错峰揭幕')
+  hHandoff.dispose()
+  assert.ok(revealClasses.includes('-xl-splash-revealing'), 'dispose 必须立刻清理 xl-splash-revealing 零残留')
+
+  // 15) v37 两段式落位与分支接力：无欢迎页（直进旧会话）时播完必须自动接 3D 翻书转场；有欢迎页时直接对齐不误触翻书
+  const domConv = makeThemeDom()
+  const origCreateElConv = domConv.doc.createElement.bind(domConv.doc)
+  domConv.doc.createElement = (tag) => {
+    const el = origCreateElConv(tag)
+    if (tag === 'canvas') el.transferControlToOffscreen = () => ({ __offscreenConv: true })
+    return el
+  }
+  const convWorkers = []
+  class ConvMockWorker {
+    constructor() { this.posted = []; this.terminated = false; convWorkers.push(this) }
+    postMessage(data, transfer) { this.posted.push({ data, transfer }) }
+    terminate() { this.terminated = true }
+  }
+  const triggeredSources = []
+  const hConv = mountStartupSplash({
+    mode: 'light',
+    document: domConv.doc,
+    window: {
+      innerWidth: 1280, innerHeight: 800, devicePixelRatio: 1,
+      location: { href: 'dsh-app://app/' },
+      Worker: ConvMockWorker,
+      matchMedia: () => ({ matches: false }),
+      __XILIAN_THEME_INSTANCE__: {
+        triggerTransition: (_cb, src) => { triggeredSources.push(src); return true },
+      },
+    },
+    assetBase: '/xilian-theme/assets',
+  })
+  convWorkers[0].onmessage({ data: { type: 'ready', diag: { loadMs: 18, frames: 1 } } })
+  convWorkers[0].onmessage({ data: { type: 'complete', diag: { frames: 200, handoff: 'open-book' } } })
+  assert.deepEqual(triggeredSources, ['splash'], '打开后不是欢迎页时，开屏结束必须自动触发 triggerTransition(null, "splash") 接 3D 翻书')
+  assert.equal(hConv.diag.handoff, 'open-book')
+  hConv.dispose()
+
+  // runtime.triggerTransition(null, 'splash') 在无欢迎页 bookStage 时也能独立建临时居中书页舞台并零残留退出
+  const domSplashTr = makeThemeDom()
+  const rtSplashTr = themeRuntimeMod.mountXilianThemeRuntime({
+    document: domSplashTr.doc,
+    window: { innerWidth: 1280, innerHeight: 800, devicePixelRatio: 1, matchMedia: () => ({ matches: false }) },
+    scheduler: clock,
+    autoSplash: false,
+  })
+  assert.equal(rtSplashTr.triggerTransition(null, 'splash'), true, '无欢迎页舞台时 source="splash" 必须仍可拉起全视口居中翻书转场')
+  rtSplashTr.dispose()
+
+  // 16) v39 消除亮/暗双模开屏 GPU 争抢卡顿：开屏期间挂 html.xl-splash-active 冻结底层书页与 CSS 滤镜、60fps 稳帧节奏与 maxRafGapMs 上报
+  assert.ok(revealClasses.includes('+xl-splash-active') && revealClasses.includes('-xl-splash-active'),
+    '开屏挂载期间必须挂 html.xl-splash-active 冻结底层动画，淡出/销毁时立即解除')
+  assert.ok(css.includes('html.xl-splash-active .xl-book-card') && css.includes('animation-play-state: paused !important'),
+    '样式表必须在 html.xl-splash-active 期间暂停底层动画并关闭 book-card drop-shadow 滤镜')
+  assert.ok(splashEngineSrc.includes('maxRafGapMs') && splashDarkSrc.includes('maxRafGapMs') && splashEngineSrc.includes('cur - lastSubmitAt < 13.5'),
+    '亮/暗双引擎必须具备高刷屏 60fps 稳帧节流与 maxRafGapMs/jankFrames 真实掉帧诊断')
+
+  // 17) v41 开屏期间把 Windows 原生 titleBarOverlay（— □ ×）底色同步为全透明（借 DSH 官方 --dsw-specific-sidebar-fill 探针）
+  assert.ok(css.includes('--dsw-specific-sidebar-fill: rgba(0, 0, 0, 0) !important;'),
+    '样式表必须在 html.xl-splash-active / xl-splash-booting 期间把 --dsw-specific-sidebar-fill 置为全透明')
+  assert.equal(domHandoff.body.style.getPropertyValue('--xl-caption-sync'), '0',
+    '开屏挂载与退出必须同步切换 body --xl-caption-sync 以唤醒 DSH windowsAppearance 观察器')
+})
+
+// ─────────────────────────────────────────────────────────────
+console.log('\n[32] 多 Agent Pet Hub + Codex / Antigravity 适配器')
+
+check('Pet Hub：跨源优先级聚合（DSH + Codex + AGY 混合状态、待处理与协作链）', () => {
+  let clock = 1_700_000_000_000
+  const frames = []
+  const urgentEvents = []
+  const hub = createPetHub({
+    now: () => clock,
+    onFrame: (f) => frames.push(f),
+    onUrgentChange: (e) => urgentEvents.push(e),
+    staleRunningMs: 90_000,
+    doneDecayMs: 45_000,
+  })
+
+  // 1) Codex 先开始干活 → 全局变 running，活动文案带 [Codex] 来源前缀
+  hub.ingestEvent({ source: 'codex', sessionId: 'c-1', title: 'Codex · xilian pet', state: 'running', activity: '修改了文件' })
+  assert.equal(hub.getGlobalState(), 'running')
+  assert.equal(frames.at(-1)?.activity, '[Codex] 修改了文件')
+
+  // 2) Antigravity 提出问题（question 优先级高于 running）→ 全局升到 question
+  hub.ingestEvent({
+    source: 'agy',
+    sessionId: 'a-1',
+    title: '架构评审',
+    state: 'question',
+    activity: '向你提了问题',
+    urgent: { id: 'q1', kind: 'question', title: '架构评审', detail: '请确认方案', canDecideInline: false },
+  })
+  assert.equal(hub.getGlobalState(), 'question')
+
+  // 3) DSH 来一条高危审批（approval 优先级最高）→ 全局升到 approval
+  hub.setUrgent('dsh', { id: 'ap-9', kind: 'approval', title: 'pwsh', detail: 'git push', canDecideInline: true })
+  assert.equal(hub.getGlobalState(), 'approval')
+
+  // 4) 协作链路写入 + 菜单数据完整性
+  hub.ingestEvent({
+    source: 'agy',
+    collab: {
+      id: 'col-1',
+      orchestrator: 'agy',
+      title: '重构菜单',
+      stageText: '验收中',
+      workers: [{ id: 'w1', source: 'codex', text: '修改 menu.js', status: 'done' }],
+    },
+  })
+  const menu = hub.getMenuData()
+  assert.equal(menu.urgent.length, 2)
+  assert.equal(menu.collabs.length, 1)
+  assert.ok(menu.sources.some((s) => s.id === 'codex' && s.status === 'running'))
+  assert.ok(menu.sources.some((s) => s.id === 'agy' && s.status === 'urgent'))
+
+  // 5) 解决 DSH 审批与 AGY 提问 + 时间推进超过 90s → Codex 超时自动降回 idle（防永久卡在思考态）
+  hub.resolveUrgent('dsh', 'ap-9')
+  hub.ingestEvent({ source: 'agy', sessionId: 'a-1', state: 'idle', urgent: { id: 'q1', resolved: true } })
+  clock += 95_000
+  assert.equal(hub.sweepStale(), true)
+  assert.equal(hub.getGlobalState(), 'idle')
+  assert.ok(urgentEvents.some((e) => e.action === 'add' && e.urgent.id === 'q1'), '新增外部待处理必须触发 onUrgentChange add')
+  assert.ok(urgentEvents.some((e) => e.action === 'remove' && e.urgent.id === 'q1'), '消除外部待处理必须触发 onUrgentChange remove')
+})
+
+await checkAsync('Pet Hub HTTP：真实 socket 往返（GET /health、POST /ingest、非法载荷 400）', async () => {
+  const hub = createPetHub()
+  const srv = await startHubHttpServer(hub, { port: 0 })
+  const baseUrl = `http://127.0.0.1:${srv.port}`
+  try {
+    const h0 = await (await fetch(`${baseUrl}/health`)).json()
+    assert.equal(h0.ok, true)
+    assert.equal(h0.service, 'xilian-pet-hub')
+
+    // 推送一条外部 Claude Code hook 事件
+    const rOk = await fetch(`${baseUrl}/ingest`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ source: 'claude', sessionId: 'cl-1', title: '修单测', state: 'running', activity: '执行了命令' }),
+    })
+    assert.equal(rOk.status, 200)
+    assert.equal((await rOk.json()).state, 'running')
+
+    const st = await (await fetch(`${baseUrl}/state`)).json()
+    assert.equal(st.state, 'running')
+    assert.ok(st.sources.some((s) => s.id === 'claude' && s.status === 'running'))
+
+    // 缺少 source → 400
+    const rBad = await fetch(`${baseUrl}/ingest`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ state: 'running' }),
+    })
+    assert.equal(rBad.status, 400)
+  } finally {
+    await srv.close()
+  }
+})
+
+check('Codex 适配器：解析真实 JSONL 行与增量文件追加观测', () => {
+  const meta = parseCodexLine(
+    JSON.stringify({ type: 'session_meta', payload: { session_id: 'sid-1', cwd: 'C:\\repo\\xilian pet' } }),
+  )
+  assert.equal(meta.metaOnly, true)
+  assert.equal(meta.sessionId, 'sid-1')
+  assert.equal(meta.title, 'Codex · xilian pet')
+
+  const evStart = parseCodexLine(JSON.stringify({ type: 'event_msg', payload: { type: 'task_started', thread_id: 'sid-1' } }))
+  assert.equal(evStart.state, 'running')
+
+  const evTool = parseCodexLine(
+    JSON.stringify({ type: 'response_item', payload: { type: 'custom_tool_call', name: 'exec' } }),
+    { sessionId: 'sid-1' },
+  )
+  assert.equal(evTool.state, 'running')
+  assert.equal(evTool.activity, '执行了命令')
+
+  const evFile = parseCodexLine(
+    JSON.stringify({ type: 'event_msg', payload: { type: 'item_completed', item: { type: 'FileChange' } } }),
+    { sessionId: 'sid-1' },
+  )
+  assert.equal(evFile.activity, '修改了文件')
+
+  const evDone = parseCodexLine(
+    JSON.stringify({ type: 'event_msg', payload: { type: 'task_complete', thread_id: 'sid-1' } }),
+  )
+  assert.equal(evDone.state, 'done')
+
+  // 真实临时目录增量追加验证
+  const tmpDir = join(os.tmpdir(), `xilian-codex-test-${Date.now()}`)
+  const dayDir = join(tmpDir, '2026', '12', '24')
+  mkdirSync(dayDir, { recursive: true })
+  const logFile = join(dayDir, 'rollout-test.jsonl')
+  const received = []
+  try {
+    writeFileSync(
+      logFile,
+      JSON.stringify({ type: 'session_meta', payload: { session_id: 'codex-real', cwd: 'C:\\work\\demo' } }) +
+        '\n' +
+        JSON.stringify({ type: 'event_msg', payload: { type: 'task_started', thread_id: 'codex-real' } }) +
+        '\n',
+      'utf8',
+    )
+    const watcher = createCodexWatcher({
+      sessionsDir: tmpDir,
+      onEvent: (e) => received.push(e),
+    })
+    watcher.tick()
+    assert.equal(received.length, 1)
+    assert.equal(received[0].state, 'running')
+    assert.equal(received[0].title, 'Codex · demo')
+
+    // 再次 tick 无新字节不重复上报
+    watcher.tick()
+    assert.equal(received.length, 1)
+
+    // 追加完成行 → 增量识别为 done
+    appendFileSync(
+      logFile,
+      JSON.stringify({ type: 'event_msg', payload: { type: 'task_complete', thread_id: 'codex-real' } }) + '\n',
+      'utf8',
+    )
+    watcher.tick()
+    assert.equal(received.length, 2)
+    assert.equal(received[1].state, 'done')
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true })
+  }
+})
+
+check('Antigravity 适配器：解析真实 transcript 行与增量文件追加观测', () => {
+  assert.equal(extractAgyTitle('<USER_REQUEST>\n帮我重构桌宠菜单\n</USER_REQUEST>'), '帮我重构桌宠菜单')
+
+  const evUser = parseAgyLine(
+    JSON.stringify({ type: 'USER_INPUT', content: '<USER_REQUEST>\n对接多 Agent\n</USER_REQUEST>' }),
+    { sessionId: 'conv-1' },
+  )
+  assert.equal(evUser.state, 'running')
+  assert.equal(evUser.title, '对接多 Agent')
+
+  const evAsk = parseAgyLine(
+    JSON.stringify({ type: 'PLANNER_RESPONSE', step_index: 5, tool_calls: [{ name: 'ask_question' }] }),
+    { sessionId: 'conv-1', title: '对接多 Agent' },
+  )
+  assert.equal(evAsk.state, 'question')
+  assert.equal(evAsk.urgent?.kind, 'question')
+
+  const evApproval = parseAgyLine(
+    JSON.stringify({
+      type: 'PLANNER_RESPONSE',
+      step_index: 6,
+      tool_calls: [
+        {
+          name: 'run_command',
+          args: {
+            BypassSandbox: 'true',
+            CommandLine: '"Write-Output \\"approval-test-ok\\""',
+            toolSummary: '"Probe live hub"',
+          },
+        },
+      ],
+    }),
+    { sessionId: 'conv-1', title: '对接多 Agent' },
+  )
+  assert.equal(evApproval.state, 'approval')
+  assert.equal(evApproval.urgent?.kind, 'approval')
+  assert.equal(evApproval.urgent?.detail, 'Probe live hub')
+  assert.equal(evApproval.urgent?.command, 'Write-Output "approval-test-ok"', '命令原文中的 JSON 转义引号必须还原')
+
+  // 窗口切回计划验证
+  const agyPlan = focusPlanFor('agy')
+  assert.equal(agyPlan?.label, 'Antigravity')
+  assert.ok(buildFocusPsScript(agyPlan).includes('SwitchToThisWindow'))
+  assert.equal(focusPlanFor('codex')?.label, 'Codex')
+  assert.equal(focusPlanFor('dsh')?.label, 'DSH')
+  assert.equal(focusPlanFor('unknown-agent'), null)
+
+  const evGeneric = parseAgyLine(
+    JSON.stringify({ type: 'GENERIC', status: 'DONE', content: 'ok' }),
+    { sessionId: 'conv-1', title: '对接多 Agent' },
+  )
+  assert.equal(evGeneric.urgent?.resolved, true, '收到工具结果后自动消掉审批卡')
+
+  const evDone = parseAgyLine(
+    JSON.stringify({ type: 'PLANNER_RESPONSE', status: 'DONE', content: '已完成全部修改' }),
+    { sessionId: 'conv-1', title: '对接多 Agent' },
+  )
+  assert.equal(evDone.state, 'done')
+
+  // 真实临时脑区目录增量追加验证
+  const tmpBrain = join(os.tmpdir(), `xilian-agy-test-${Date.now()}`)
+  const logDir = join(tmpBrain, 'conv-abc', '.system_generated', 'logs')
+  mkdirSync(logDir, { recursive: true })
+  const trFile = join(logDir, 'transcript.jsonl')
+  const received = []
+  try {
+    writeFileSync(
+      trFile,
+      JSON.stringify({ type: 'USER_INPUT', content: '<USER_REQUEST>\n检查多 Agent 联调\n</USER_REQUEST>' }) + '\n',
+      'utf8',
+    )
+    const watcher = createAgyWatcher({
+      brainDir: tmpBrain,
+      onEvent: (e) => received.push(e),
+    })
+    watcher.tick()
+    assert.equal(received.length, 1)
+    assert.equal(received[0].state, 'running')
+    assert.equal(received[0].title, '检查多 Agent 联调')
+
+    appendFileSync(
+      trFile,
+      JSON.stringify({ type: 'PLANNER_RESPONSE', status: 'DONE', content: '全部通过' }) + '\n',
+      'utf8',
+    )
+    watcher.tick()
+    assert.equal(received.length, 2)
+    assert.equal(received[1].state, 'done')
+  } finally {
+    rmSync(tmpBrain, { recursive: true, force: true })
+  }
+})
+
+// ─────────────────────────────────────────────────────────────
+console.log('\n[33] 发行方案 B1（本地实验排除 + 独立主题包 + 安装脚本卫生）')
+const releaseRepoRoot = fileURLToPath(new URL('..', import.meta.url))
+
+check('发行排除规则：audio / plugins / startup-animation / videos 与本地 TTS 文档绝不进发行包', () => {
+  const blocked = [
+    'audio/out/demo01/all.wav',
+    'audio/dataset-final.csv',
+    'plugins/dsh-gsv-tts/lib/index.js',
+    'startup-animation/originals/letter-portrait.png',
+    'startup-animation/quill-note.html',
+    'videos/demo.mp4',
+    'docs/GPT-SoVITS接入诊断-2026-11-29.md',
+    'docs/TTS插件调研报告-2026-11-29.md',
+    'docs/机械音重训方案-2026-11-29.md',
+    'setup-theme-log.txt',
+    'install-theme-log.txt',
+  ]
+  for (const rel of blocked) {
+    assert.equal(shouldInclude(rel, { withModel: true }), false, `不得收录本地实验/日志文件：${rel}`)
+  }
+  for (const dir of ['audio', 'plugins', 'startup-animation', 'videos']) {
+    assert.equal(shouldDescend(dir, { withModel: true }), false, `遍历时不得进入：${dir}`)
+  }
+
+  // 对真实仓库跑一次采集，核实不会夹带上述任何目录/文档
+  const realFiles = collectReleaseFiles(releaseRepoRoot, { withModel: true })
+  const leaked = realFiles.filter(
+    (rel) =>
+      rel.startsWith('audio/') ||
+      rel.startsWith('plugins/') ||
+      rel.startsWith('startup-animation/') ||
+      rel.startsWith('videos/') ||
+      /GPT-SoVITS接入诊断|TTS插件调研报告|机械音重训方案/.test(rel),
+  )
+  assert.deepEqual(leaked, [], `真实仓库采集泄漏了不应发布的本地文件：${leaked.join(', ')}`)
+  for (const req of THEME_REQUIRED_FILES) {
+    assert.ok(realFiles.includes(req), `主包（B1）应包含伴生主题必需文件：${req}`)
+  }
+})
+
+check('独立主题包（--theme-only）：命名、白名单采集、必需文件与旧包清理均独立且不混入桌宠', () => {
+  const at = new Date(2026, 11, 26, 20, 15)
+  assert.equal(releaseVariant({ themeOnly: true }), 'theme')
+  assert.equal(releaseZipName({ version: '0.4.0', themeOnly: true }, at), 'xilian-theme-v0.4.0-20261226-2015.zip')
+  assert.ok(releaseInfoText({ version: '0.4.0', options: { themeOnly: true }, builtAt: at }).includes('安装主题.cmd'))
+
+  assert.deepEqual(parseReleaseArtifact('xilian-theme-v0.4.0-20261226-2015.zip'), {
+    flavor: 'theme',
+    stamp: '20261226-2015',
+  })
+  assert.deepEqual(parseReleaseArtifact('xilian-theme-v0.4.0-20261226-2015.zip.sha256'), {
+    flavor: 'theme',
+    stamp: '20261226-2015',
+  })
+
+  // 白名单清理：清理旧 theme 包时绝不误删桌宠包与 RELEASE-NOTES.md
+  const mixed = [
+    'RELEASE-NOTES.md',
+    'xilian-pet-v0.4.0-slim-model-20261226-2010.zip',
+    'xilian-theme-v0.4.0-20261226-2010.zip',
+    'xilian-theme-v0.4.0-20261226-2010.zip.sha256',
+    'xilian-theme-v0.4.0-20261226-2015.zip',
+    'xilian-theme-v0.4.0-20261226-2015.zip.sha256',
+  ]
+  assert.deepEqual(
+    staleReleaseArtifacts(mixed, {
+      keepNames: ['xilian-theme-v0.4.0-20261226-2015.zip', 'xilian-theme-v0.4.0-20261226-2015.zip.sha256'],
+      flavor: 'theme',
+    }),
+    ['xilian-theme-v0.4.0-20261226-2010.zip', 'xilian-theme-v0.4.0-20261226-2010.zip.sha256'],
+  )
+
+  const themeFiles = collectReleaseFiles(releaseRepoRoot, { themeOnly: true })
+  const missing = requiredInRelease({ themeOnly: true }).filter((f) => !themeFiles.includes(f))
+  assert.deepEqual(missing, [], `独立主题包缺必需文件：${missing.join(', ')}`)
+  const forbidden = themeFiles.filter(
+    (f) =>
+      f.startsWith('packages/pet-shell/') ||
+      f.startsWith('packages/pet-plugin/') ||
+      f.startsWith('assets/live2d/') ||
+      f.startsWith('node_modules/') ||
+      f.startsWith('audio/'),
+  )
+  assert.deepEqual(forbidden, [], `独立主题包不应夹带桌宠/模型/Electron/音频：${forbidden.join(', ')}`)
+})
+
+check('安装主题.cmd 纯 ASCII 卫生与四处版本号/主题 files 清单一致', () => {
+  const cmdBuf = readFileSync(new URL('../安装主题.cmd', import.meta.url))
+  const nonAscii = [...cmdBuf].findIndex((b) => b >= 0x80)
+  assert.equal(nonAscii, -1, `安装主题.cmd 含非 ASCII 字节（偏移 ${nonAscii}），GBK 下会乱码变命令`)
+
+  const vers = readVersions(releaseRepoRoot)
+  assert.equal(vers.mirrors.length, 3, '应同步 pet-plugin / pet-shell / pet-theme 三处镜像')
+  for (const m of vers.mirrors) {
+    assert.equal(m.version, vers.source, `${m.rel} 版本号应与根 package.json 一致`)
+  }
+
+  const themePkg = JSON.parse(readFileSync(new URL('../packages/pet-theme/package.json', import.meta.url), 'utf8'))
+  assert.ok(themePkg.files.includes('assets/*.webp'), 'pet-theme package.json files 必须含 assets/*.webp')
+  assert.ok(themePkg.files.includes('splash-engine.js'), 'pet-theme package.json files 必须含 splash-engine.js')
+  assert.ok(themePkg.files.includes('splash-dark-engine.js'), 'pet-theme package.json files 必须含 splash-dark-engine.js')
 })
 
 console.log(`\n${'─'.repeat(56)}`)

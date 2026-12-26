@@ -61,8 +61,10 @@ export function staleReleaseAssets(remoteNames, keepNames) {
  *    直接跳过 —— 否则会拼出一个 `undefined.sha256` 然后上传失败。
  */
 export function releaseAssetFiles(manifest) {
+  const latest = typeof manifest?.latest === 'string' && manifest.latest.trim() !== '' ? manifest.latest.trim() : null
   const files = []
   for (const asset of manifest?.assets ?? []) {
+    if (latest !== null && typeof asset?.version === 'string' && asset.version !== latest) continue
     const file = asset?.file
     if (typeof file !== 'string' || file.trim() === '') continue
     files.push(file)

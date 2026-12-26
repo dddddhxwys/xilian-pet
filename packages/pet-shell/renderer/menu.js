@@ -1,49 +1,57 @@
-// 独立菜单小窗 = 桌宠的操作面板。
-// 只做三件事：显示数据、把选择发回主进程、管好输入框的键盘行为
-// （外加第四件：画头部的峰谷胶囊）。
-// 真正的动作（派活/打断）由主进程执行（它有 postControl），见 main.js。
-//
-// ⚠️ 本文件是 **ES 模块**（menu.html 里是 type="module"），因为峰谷判定要 import 纯函数模块 ——
-//    判定逻辑放 peak-time.js 才能被 tools/check-plugin.mjs 直接测（本仓库的老规矩：
-//    观感靠实机、逻辑靠断言）。CSP 是 `script-src 'self'`，同目录 import 不用改 CSP。
+// 独立菜单小窗 v2 = 多 Agent 状态看板（去掉派活与打断）。
+// 纯渲染层：数据折算在 menu-model.js（纯函数，可单测），峰谷计算在 peak-time.js。
 import { HOLIDAYS } from './holidays.js'
 import { buildHolidaySet, beijingParts, peakStatus } from './peak-time.js'
+import { buildMenuView, computeCardHeight, formatTokens, sourceBadgeLabel } from './menu-model.js'
 
 const api = window.xilianMenu
 
-const targetEl = document.getElementById('target')
-const targetTitle = document.getElementById('targetTitle')
-const sessionsEl = document.getElementById('sessions')
-const inputEl = document.getElementById('input')
+const menuEl = document.getElementById('menu')
+const globalPillEl = document.getElementById('globalPill')
+const settingsBtnEl = document.getElementById('settingsBtn')
+const sourceBarEl = document.getElementById('sourceBar')
+const menuBodyEl = document.getElementById('menuBody')
+const menuFooterEl = document.getElementById('menuFooter')
 const hintEl = document.getElementById('hint')
-const tokensEl = document.getElementById('tokens')
-const cacheEl = document.getElementById('cache')
-const linkStateEl = document.getElementById('linkState')
-// 峰谷胶囊（头部的 span#peak），数据不是主进程给的，是本机时间算的
-const peakEl = document.getElementById('peak')
-const peakTextEl = document.getElementById('peakText')
+
 const holidaySet = buildHolidaySet(HOLIDAYS)
 
-let selectedSessionId = null
-let sessionRows = []
+let rawData = { sessions: [], urgent: [], collabs: [], tokens: null, link: null }
+let selectedSource = null
+const dismissedIds = new Set()
+const decidedUrgentIds = new Set()
 let hintTimer = null
 let lastPeak = null
 
 const hhmm = (minutesOfDay) =>
   `${String(Math.floor(minutesOfDay / 60)).padStart(2, '0')}:${String(minutesOfDay % 60).padStart(2, '0')}`
 
-/**
- * 峰谷胶囊：此刻是 DeepSeek 的峰价还是空闲价 + 距离下次切换还有多久。
- *
- * 判定/倒计时全在 peak-time.js（纯函数，有自测），这里只负责画和打日志。
- * 文案刻意只有「峰/闲 · N 后切换」两种长度，因为胶囊在头部行里，宽度有限
- * （面板 300px：头像 24 + 名字 + 胶囊 + ⚙ 22，胶囊最多 ~158px）。
- */
-function renderPeak() {
+function showHint(text) {
+  hintEl.textContent = text
+  hintEl.hidden = false
+  scheduleResize()
+  clearTimeout(hintTimer)
+  hintTimer = setTimeout(() => {
+    hintEl.hidden = true
+    scheduleResize()
+  }, 1800)
+}
+
+function scheduleResize() {
+  requestAnimationFrame(() => {
+    const h = computeCardHeight({
+      cardHeight: menuEl.getBoundingClientRect().height,
+      bodyClientHeight: menuBodyEl.clientHeight,
+      bodyScrollHeight: menuBodyEl.scrollHeight,
+    })
+    if (h > 0) api?.resize?.(h)
+  })
+}
+
+function renderDeepSeekFooter(tokens) {
   const status = peakStatus(Date.now(), holidaySet)
-  peakEl.dataset.peak = status.peak ? 'on' : 'off'
-  peakTextEl.textContent =
-    status.countdown === '' ? status.label : `${status.label} · ${status.countdown} 后切换`
+  const peakText =
+    status.countdown === '' ? `DeepSeek ${status.label}` : `DeepSeek ${status.label} · ${status.countdown}后切换`
 
   const price = status.peak ? '高峰时段（单价是空闲时段的 2 倍）' : '空闲时段（单价是高峰的一半）'
   const lines = [
@@ -55,214 +63,350 @@ function renderPeak() {
     lines.push(`下次切换：${p.dateKey} ${hhmm(p.minutes)}（${status.peak ? '转空闲' : '转高峰'}）`)
   }
   if (!status.covered) lines.push(`⚠️ 节假日表没有 ${status.year} 年，暂按"周一至周五"判断`)
-  peakEl.title = lines.join('\n')
 
-  // 只在翻转时打日志：pet.log 里能对上"到底几点变的"，不用猜
   if (lastPeak !== status.peak) {
     console.log(`峰谷：${status.label}${status.countdown === '' ? '' : `（${status.countdown} 后切换）`}`)
     lastPeak = status.peak
   }
-  if (!status.covered) {
-    console.warn(`峰谷：节假日表没有 ${status.year} 年，暂按"周一至周五"判断 —— 该更新 renderer/holidays.js 了`)
-  }
+
+  const totalText = formatTokens(tokens?.total)
+  const hitRate = tokens?.cacheHitRate
+  const cacheText = hitRate === null || hitRate === undefined ? '—' : `${Math.round(hitRate * 100)}%`
+
+  const strip = document.createElement('div')
+  strip.className = 'ctx-strip'
+  strip.title = lines.join('\n')
+
+  const left = document.createElement('div')
+  left.className = 'ctx-left'
+  const dot = document.createElement('span')
+  dot.className = `peak-dot${status.peak ? ' on' : ''}`
+  const label = document.createElement('span')
+  label.textContent = peakText
+  left.append(dot, label)
+
+  const right = document.createElement('div')
+  right.className = 'ctx-right'
+  const tokSpan = document.createElement('span')
+  tokSpan.innerHTML = `<b>${totalText}</b>`
+  const cacheSpan = document.createElement('span')
+  cacheSpan.innerHTML = `缓存 <b>${cacheText}</b>`
+  right.append(tokSpan, cacheSpan)
+
+  strip.append(left, right)
+  return strip
 }
 
-/** 大数字用人话显示：2.85 亿 比 285000000 好读得多 */
-function formatTokens(n) {
-  if (!Number.isFinite(n) || n <= 0) return '—'
-  if (n >= 1e8) return `${(n / 1e8).toFixed(2)} 亿`
-  if (n >= 1e4) return `${(n / 1e4).toFixed(1)} 万`
-  return String(Math.round(n))
-}
+function render() {
+  const view = buildMenuView(
+    rawData,
+    { selectedSource, dismissedIds, decidedUrgentIds },
+    Date.now(),
+  )
 
-/**
- * 插件（SSE）连接状态 —— 从桌宠身上挪到面板里的小绿点。
- *
- * 用户 2026-10-05："把那个表示插件在线的小绿点整合到菜单里面去"。
- * 状态语义沿用桌宠上那个点：`link.connected` = 插件在线 ✓
- * 文案不用"在线/离线"而用"已连接/未连接"，和原来那个点的 tooltip 保持一致。
- */
-function renderLink(link) {
-  const up = link?.connected === true
-  linkStateEl.dataset.link = up ? 'up' : 'down'
-  linkStateEl.textContent = up ? '已连接' : '未连接'
-  linkStateEl.title = up ? `已连接 ${link?.url ?? ''}` : `未连接${link?.error ? `：${link.error}` : ''}`
-}
+  // 1. 头部全局胶囊
+  globalPillEl.dataset.tone = view.globalPill.tone
+  globalPillEl.textContent = view.globalPill.text
 
-function showHint(text, kind = 'ok') {  hintEl.textContent = text
-  hintEl.dataset.kind = kind
-  hintEl.hidden = false
-  clearTimeout(hintTimer)
-  // 成功的一秒后淡出；失败留着，让你看清原因
-  if (kind === 'ok') hintTimer = setTimeout(() => (hintEl.hidden = true), 1500)
-}
-
-/** 输入框是否非空 —— 非空时主进程不会因失焦把窗口收掉（否则打了一半的字就没了） */
-function reportDirty() {
-  api?.dirty(inputEl.value.trim() !== '')
-}
-
-/** 展开/折叠会话列表。折叠态只留一行当前目标（用户要求"折叠起来"）。 */
-function setExpanded(expanded) {
-  sessionsEl.hidden = !expanded
-  targetEl.setAttribute('aria-expanded', String(expanded))
-  // 把**实际计算样式**打出来：透明窗抓图不稳定（Current display surface not available），
-  // 而"折叠到底有没有生效"恰恰是踩过的坑（[hidden] 被 display:flex 覆盖）——
-  // 日志里的 display 值比截图更可靠。
-  console.log(`会话列表 ${expanded ? '展开' : '折叠'} → hidden=${sessionsEl.hidden} display=${getComputedStyle(sessionsEl).display}`)
-}
-
-/** 折叠态那一行显示的是**当前选中的目标** */
-function renderTarget() {
-  const row = sessionRows.find((s) => s.sessionId === selectedSessionId) ?? sessionRows[0]
-  targetTitle.textContent = row?.title || row?.sessionId || '（还没有会话）'
-  targetTitle.title = row?.sessionId ?? ''
-  // 状态点颜色靠 data-state（CSS 里是 [data-state="running"] .dot）
-  targetEl.dataset.state = row?.state ?? 'idle'
-}
-
-function renderSessions(data) {
-  sessionRows = Array.isArray(data?.sessions) ? data.sessions : []
-  selectedSessionId = data?.selectedSessionId ?? null
-  sessionsEl.replaceChildren()
-
-  for (const s of sessionRows) {
-    const row = document.createElement('button')
-    row.type = 'button'
-    row.className = 'session'
-    row.dataset.sessionId = s.sessionId
-    row.dataset.state = s.state ?? 'idle'
-    row.setAttribute('aria-current', String(s.sessionId === selectedSessionId))
-    row.title = s.sessionId
+  // 2. Agent 连通胶囊栏
+  sourceBarEl.innerHTML = ''
+  for (const src of view.sources) {
+    const chip = document.createElement('button')
+    chip.type = 'button'
+    chip.className =
+      'src-chip' +
+      (selectedSource === src.id ? ' selected' : '') +
+      (src.status === 'offline' ? ' offline' : '')
+    chip.title = `${src.detail}（点击筛选）`
 
     const dot = document.createElement('span')
-    dot.className = 'dot'
-    const title = document.createElement('span')
-    title.className = 'title'
-    title.textContent = s.title || s.sessionId
-    row.append(dot, title)
-    if (s.unread) {
+    dot.className = `src-dot ${src.status}`
+    const name = document.createElement('span')
+    name.textContent = src.name
+    chip.append(dot, name)
+    if (src.activeCount > 0) {
+      const cnt = document.createElement('span')
+      cnt.className = 'src-count'
+      cnt.textContent = String(src.activeCount)
+      chip.appendChild(cnt)
+    }
+    chip.onclick = () => {
+      selectedSource = selectedSource === src.id ? null : src.id
+      render()
+    }
+    sourceBarEl.appendChild(chip)
+  }
+
+  // 3. 主画布
+  menuBodyEl.innerHTML = ''
+
+  // A. 需要你处理（审批 / 提问）
+  if (view.urgent.length > 0) {
+    const lbl = document.createElement('div')
+    lbl.className = 'sec-label'
+    lbl.innerHTML = `<span>需要你处理</span><span>${view.urgent.length}</span>`
+    menuBodyEl.appendChild(lbl)
+
+    for (const u of view.urgent) {
+      const card = document.createElement('div')
+      card.className = 'urgent-card'
+
+      const top = document.createElement('div')
+      top.className = 'urgent-top'
       const badge = document.createElement('span')
-      badge.className = 'unread'
-      badge.textContent = '+'
-      row.append(badge)
-    }
-    sessionsEl.append(row)
-  }
+      badge.className = `agent-badge ${u.source}`
+      badge.textContent = sourceBadgeLabel(u.source)
+      const title = document.createElement('span')
+      title.className = 'urgent-title'
+      title.textContent = u.title || u.toolName || '待处理请求'
+      const tag = document.createElement('span')
+      tag.className = 'urgent-tag'
+      tag.textContent = u.tag || (u.kind === 'question' ? '等你确认' : '待审批')
+      top.append(badge, title, tag)
+      card.appendChild(top)
 
-  renderTarget()
-  setExpanded(false) // 每次打开都是折叠态：列表只在你要切的时候才展开
-}
-
-if (api === undefined) {
-  // preload 没生效时别静默：把面板描红，一眼看出"桥断了"
-  document.getElementById('menu').style.borderColor = '#e2686a'
-} else {
-  api.onData((data) => {
-    renderSessions(data)
-    // 首次打开时 link 随数据一起来（主进程补发），之后靠 onLink 增量更新
-    renderLink(data?.link)
-
-    const t = data?.tokens
-    tokensEl.textContent = formatTokens(t?.spendTokens)
-    const rate = t?.cacheHitRate
-    cacheEl.textContent = typeof rate === 'number' ? `${(rate * 100).toFixed(1)}%` : '—'
-    // 数据来源放 tooltip：数字看着离谱时第一眼能判断是不是取错了源
-    tokensEl.title = t?.tokenSource === 'host' ? '来源：宿主（重启不丢）' : '来源：插件自算'
-
-    if (data?.focusInput) inputEl.focus()
-  })
-
-  // 监听已注册 → 让主进程补发数据（loadFile 是异步的，它先前发的那次会丢）
-  api.ready()
-
-  // 插件连接状态变化（主进程推）—— 面板开着时能实时变绿/变红
-  api.onLink((link) => renderLink(link))
-
-  // 点折叠态那一行 = 展开 / 收起列表
-  targetEl.addEventListener('click', () => setExpanded(sessionsEl.hidden))
-
-  sessionsEl.addEventListener('click', (event) => {
-    const row = event.target.closest?.('.session')
-    if (!row) return
-    selectedSessionId = row.dataset.sessionId
-    for (const el of sessionsEl.children) {
-      if (el.classList?.contains('session')) el.setAttribute('aria-current', String(el === row))
-    }
-    renderTarget()
-    setExpanded(false) // 选完就收起来，别一直占地方
-    api.selectSession(selectedSessionId)
-    showHint('已切换派活目标')
-  })
-
-  inputEl.addEventListener('input', reportDirty)
-
-  // Enter 发送 / Shift+Enter 换行（用户指定）。
-  // 用 keydown 而不是 form submit：textarea 里 Enter 默认是换行，必须自己拦。
-  inputEl.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter' && !event.shiftKey) {
-      event.preventDefault()
-      send()
-    }
-  })
-
-  document.getElementById('send').addEventListener('click', send)
-  document.getElementById('interrupt').addEventListener('click', async () => {
-    const result = await api.interrupt()
-    showHint(result?.status === 200 ? '已打断' : `打断失败（${result?.status ?? '?'}）`, result?.status === 200 ? 'ok' : 'error')
-  })
-
-  // 右上角 ⚙ → 打开独立的设置窗（设置项不铺进面板）
-  document.getElementById('settingsBtn').addEventListener('click', () => api.openSettings())
-
-  window.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') api.close()
-  })
-
-  // 窗口比卡片大一圈（留给阴影淡出），那一圈是**透明的但可点**：
-  // 点在那里既不会触发 blur 也不会点到卡片 → 看起来"点了没反应"。
-  // 所以把卡片外的点击当作"点外面"→ 关面板（和失焦收起同一个语义）。
-  document.addEventListener('mousedown', (event) => {
-    const card = document.getElementById('menu')
-    if (card && !card.contains(event.target)) api.close()
-  })
-
-  // 主进程执行完动作后回报结果（成功/失败都走这里，界面只管显示）
-  api.onResult((result) => {
-    if (result?.action === 'prompt') {
-      if (result.status === 200) {
-        inputEl.value = ''
-        reportDirty()
-        inputEl.focus() // 发完留着，方便连发
-        showHint('已派活')
-      } else {
-        showHint(`派活失败（${result.status}）：${result.message ?? '未知原因'}`, 'error')
+      if (u.detail) {
+        const detail = document.createElement('div')
+        detail.className = 'urgent-detail'
+        detail.textContent = u.detail
+        detail.title = u.detail
+        card.appendChild(detail)
       }
+
+      if (u.canDecideInline) {
+        const actions = document.createElement('div')
+        actions.className = 'urgent-actions'
+        const denyBtn = document.createElement('button')
+        denyBtn.type = 'button'
+        denyBtn.className = 'btn-xs danger'
+        denyBtn.textContent = '拒绝'
+        denyBtn.onclick = async () => {
+          const res = await api?.decideApproval?.({ id: u.id, decision: 'deny' })
+          if (res?.status === 200) {
+            decidedUrgentIds.add(u.id)
+            showHint('已拒绝该操作')
+            render()
+          } else {
+            showHint('该审批已结束或超时')
+          }
+        }
+        const allowBtn = document.createElement('button')
+        allowBtn.type = 'button'
+        allowBtn.className = 'btn-xs primary'
+        allowBtn.textContent = '允许一次'
+        allowBtn.onclick = async () => {
+          const res = await api?.decideApproval?.({ id: u.id, decision: 'allow' })
+          if (res?.status === 200) {
+            decidedUrgentIds.add(u.id)
+            showHint('已允许一次')
+            render()
+          } else {
+            showHint('该审批已结束或超时')
+          }
+        }
+        actions.append(denyBtn, allowBtn)
+        card.appendChild(actions)
+      } else {
+        const actions = document.createElement('div')
+        actions.className = 'urgent-actions'
+        const focusBtn = document.createElement('button')
+        focusBtn.type = 'button'
+        focusBtn.className = 'btn-xs primary'
+        focusBtn.textContent = `切回 ${sourceBadgeLabel(u.source)} 窗口 ↗`
+        focusBtn.onclick = async () => {
+          const res = await api?.focusAgent?.(u.source)
+          if (res?.ok) {
+            api?.close?.()
+          } else {
+            showHint(`未找到 ${sourceBadgeLabel(u.source)} 窗口`)
+          }
+        }
+        actions.appendChild(focusBtn)
+        card.appendChild(actions)
+      }
+
+      menuBodyEl.appendChild(card)
     }
-  })
-}
-
-async function send() {
-  const text = inputEl.value.trim()
-  if (text === '') {
-    inputEl.focus()
-    return
   }
-  // 先清空再发：失败时靠 hint 提示，不把文字留在框里让你以为发出去了
-  inputEl.value = ''
-  reportDirty()
-  showHint('正在派活…')
-  await api.prompt({ text, sessionId: selectedSessionId })
+
+  // B. 多 Agent 协作链路（预留结构，有数据时自动渲染）
+  if (view.collabs.length > 0) {
+    const lbl = document.createElement('div')
+    lbl.className = 'sec-label'
+    lbl.innerHTML = '<span>协作进行中</span><span>主控 → 委派</span>'
+    menuBodyEl.appendChild(lbl)
+
+    for (const c of view.collabs) {
+      const card = document.createElement('div')
+      card.className = 'collab-card'
+      const head = document.createElement('div')
+      head.className = 'collab-head'
+      const badge = document.createElement('span')
+      badge.className = `agent-badge ${c.orchestrator}`
+      badge.textContent = sourceBadgeLabel(c.orchestrator)
+      const title = document.createElement('span')
+      title.className = 'collab-title'
+      title.textContent = c.title
+      const stage = document.createElement('span')
+      stage.className = 'collab-stage'
+      stage.textContent = c.stageText || '协作中'
+      head.append(badge, title, stage)
+      card.appendChild(head)
+
+      if (c.activity) {
+        const act = document.createElement('div')
+        act.className = 'session-activity'
+        act.textContent = c.activity
+        card.appendChild(act)
+      }
+
+      if (Array.isArray(c.workers) && c.workers.length > 0) {
+        const list = document.createElement('div')
+        list.className = 'collab-workers'
+        for (const w of c.workers) {
+          const wr = document.createElement('div')
+          wr.className = 'worker-row'
+          const dot = document.createElement('span')
+          dot.className = `src-dot ${w.status === 'running' ? 'running' : 'online'}`
+          const wb = document.createElement('span')
+          wb.className = `agent-badge ${w.source}`
+          wb.textContent = sourceBadgeLabel(w.source)
+          const wt = document.createElement('span')
+          wt.className = 'worker-text'
+          wt.textContent = w.text
+          const wm = document.createElement('span')
+          wm.className = 'worker-meta'
+          wm.textContent = w.elapsed || ''
+          wr.append(dot, wb, wt, wm)
+          list.appendChild(wr)
+        }
+        card.appendChild(list)
+      }
+      menuBodyEl.appendChild(card)
+    }
+  }
+
+  // C. 活跃 / 已完成会话
+  if (view.activeSessions.length > 0) {
+    const lbl = document.createElement('div')
+    lbl.className = 'sec-label'
+    lbl.innerHTML = `<span>${view.collabs.length > 0 ? '其他活跃会话' : '活跃会话'}</span><span>${view.activeSessions.length}</span>`
+    menuBodyEl.appendChild(lbl)
+
+    for (const s of view.activeSessions) {
+      const row = document.createElement('div')
+      row.className = 'session-row'
+
+      const dot = document.createElement('span')
+      const dotCls =
+        s.state === 'running'
+          ? 'running'
+          : s.state === 'approval' || s.state === 'question'
+            ? 'urgent'
+            : s.state === 'error'
+              ? 'error'
+              : 'online'
+      dot.className = `src-dot ${dotCls}`
+
+      const main = document.createElement('div')
+      main.className = 'session-main'
+      const line1 = document.createElement('div')
+      line1.className = 'session-line1'
+      const badge = document.createElement('span')
+      badge.className = `agent-badge ${s.source}`
+      badge.textContent = sourceBadgeLabel(s.source)
+      const title = document.createElement('span')
+      title.className = 'session-title'
+      title.textContent = s.title
+      title.title = s.title
+      line1.append(badge, title)
+
+      const act = document.createElement('div')
+      act.className = 'session-activity'
+      act.textContent = s.activity
+      main.append(line1, act)
+
+      const right = document.createElement('div')
+      right.className = 'session-right'
+      if (s.elapsed) {
+        const tm = document.createElement('span')
+        tm.className = 'session-time'
+        tm.textContent = s.elapsed
+        right.appendChild(tm)
+      }
+      if (s.state === 'done') {
+        const ack = document.createElement('button')
+        ack.type = 'button'
+        ack.className = 'ack-btn'
+        ack.textContent = '收下 ✓'
+        ack.onclick = () => {
+          dismissedIds.add(s.sessionId)
+          render()
+        }
+        right.appendChild(ack)
+      }
+
+      row.append(dot, main, right)
+      menuBodyEl.appendChild(row)
+    }
+  }
+
+  // D. 空态（不展示空闲会话，只关心活跃与待处理）
+  if (
+    view.urgent.length === 0 &&
+    view.collabs.length === 0 &&
+    view.activeSessions.length === 0
+  ) {
+    const empty = document.createElement('div')
+    empty.className = 'empty-state'
+    empty.textContent = selectedSource
+      ? `${sourceBadgeLabel(selectedSource)} 当前没有活跃任务（再点上方胶囊查看全部）`
+      : '此刻所有 Agent 都很安静 ✨'
+    menuBodyEl.appendChild(empty)
+  }
+
+  // 4. 底部上下文条（DeepSeek 峰谷按需挂载）
+  menuFooterEl.innerHTML = ''
+  if (view.showDeepSeekContext) {
+    menuFooterEl.appendChild(renderDeepSeekFooter(view.tokens))
+  } else {
+    const strip = document.createElement('div')
+    strip.className = 'ctx-strip'
+    strip.textContent = view.generalFooter
+    menuFooterEl.appendChild(strip)
+  }
+
+  scheduleResize()
 }
 
-// ── 峰谷胶囊什么时候重算 ─────────────────────────────────────────────
-// 面板窗口是**复用**的（main.js 失焦只 hide() 不销毁），所以两个时机都要管：
-//  · 每次重新弹出 → document.hidden 由 true 变 false → visibilitychange 里重算（否则会看到上次的旧值）
-//  · 面板一直开着跨过 9:00 / 12:00 / 14:00 / 18:00 → 30s 轮询兜住（隐藏时直接 return，开销可忽略）
-renderPeak()
+// ── 事件绑定 ─────────────────────────────────────────────────────────
+settingsBtnEl.onclick = () => api?.openSettings?.()
+
+window.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') api?.close?.()
+})
+
+// ── 主进程数据推送 ────────────────────────────────────────────────────
+api?.onData?.((data) => {
+  rawData = {
+    ...rawData,
+    ...(data ?? {}),
+  }
+  render()
+})
+
+api?.onLink?.((link) => {
+  rawData = { ...rawData, link }
+  render()
+})
+
+// 复用窗口重新显示时立刻重算峰谷与耗时；一直开着也每 30s 刷新一次
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) renderPeak()
+  if (!document.hidden) render()
 })
 setInterval(() => {
-  if (!document.hidden) renderPeak()
+  if (!document.hidden) render()
 }, 30_000)
+
+render()
+api?.ready?.()

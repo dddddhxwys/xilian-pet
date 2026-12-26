@@ -52,6 +52,7 @@ const OFFICIAL = argv.includes('--official')
  * 出问题时有一条**一定能用**的退路：手写 patch 零依赖，不碰 profile 的 package.json。
  */
 const PATCH_ONLY = argv.includes('--patch')
+const NO_THEME = argv.includes('--no-theme')
 const profileArg = argv.find((a) => a.startsWith('--profile='))?.split('=')[1]
 
 /** 读我们自己包的 name（官方注册表里比对用） */
@@ -416,6 +417,7 @@ if (!DRY_RUN && !onlyThisProfile && allProfiles.length > 1) {
       fileURLToPath(import.meta.url),
       `--profile=${basename(other)}`,
       '--only-this-profile',
+      ...(NO_THEME ? ['--no-theme'] : []),
       ...modeArgs,
     ])
     if (code !== 0) warn(`profile「${basename(other)}」那一次返回了 ${code}`)
@@ -423,6 +425,31 @@ if (!DRY_RUN && !onlyThisProfile && allProfiles.length > 1) {
   line('')
 }
 line('')
+
+// ── ②c 顺带挂载伴生主题（packages/pet-theme，存在且未传 --no-theme 时）────
+if (!onlyThisProfile) {
+  line('②c 伴生主题（忆晶珍珠 / δ-me13）')
+  const themePkg = join(ROOT, 'packages', 'pet-theme', 'package.json')
+  if (NO_THEME) {
+    ok('已传 --no-theme，跳过伴生主题安装')
+  } else if (profileMissing || !profileDir) {
+    warn('跳过（没找到 DSH profile）')
+  } else if (!existsSync(themePkg)) {
+    warn('当前包不含伴生主题（packages/pet-theme），跳过')
+  } else {
+    const themeArgs = [
+      join(ROOT, 'tools', 'setup-theme.mjs'),
+      '--embedded',
+      ...(DRY_RUN ? ['--dry-run'] : []),
+      ...(OFFICIAL ? ['--official'] : PATCH_ONLY ? ['--patch'] : []),
+      ...(wantedProfile !== null ? [`--profile=${wantedProfile}`] : []),
+    ]
+    const code = run(process.execPath, themeArgs, 'node tools/setup-theme.mjs --embedded')
+    if (code === 0) ok('伴生主题安装流程完成（重启 DSH 生效；不想用可在 DSH 插件列表关闭）')
+    else warn(`伴生主题安装返回退出码 ${code}（不影响桌宠运行，可单独双击 安装主题.cmd 重试）`)
+  }
+  line('')
+}
 
 // ── ③ 渲染端 vendor ────────────────────────────────────────────────
 line('③ 渲染端 vendor（pixi + Cubism Core）')
@@ -512,6 +539,8 @@ if (!shortcut.ok) {
   warn('（dry-run）实际执行时会：', `  复制图标 → ${shortcut.iconDest}\n  建快捷方式 → <桌面>\\${shortcut.linkName}`)
 } else if (!existsSync(shortcut.iconSource)) {
   bad('发行包缺启动图标', `期望位置：${shortcut.iconSource}\n  发行包不完整？请重新解压。`)
+} else if (!existsSync(shortcut.launcherScript)) {
+  bad('发行包缺静默启动脚本', `期望位置：${shortcut.launcherScript}\n  发行包不完整？请重新解压。`)
 } else {
   const psExe = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
   const code = run(
@@ -528,6 +557,10 @@ if (!shortcut.ok) {
       shortcut.iconDest,
       '-Target',
       shortcut.target,
+      '-WorkingDirectory',
+      shortcut.workingDirectory,
+      '-LauncherScript',
+      shortcut.launcherScript,
       '-LinkName',
       shortcut.linkName,
     ],
