@@ -5,7 +5,7 @@
 
 > **这份 README 是给开发 / 维护者的。** 普通用户（下载、安装、使用、FAQ）请看
 > [Releases 的发布说明](https://github.com/dddddhxwys/xilian-pet/releases) 或
-> [在线介绍页](https://ddddddhxwys.github.io/xilian-pet/)。
+> [在线介绍页](https://dddddhxwys.github.io/xilian-pet/)。
 > **用户向内容不再写回本文件**（约定见 §7）。
 
 > 非官方同人作品，与米哈游无关联、未获其授权，**不用于任何商业用途**。
