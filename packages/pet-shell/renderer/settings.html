@@ -26,7 +26,9 @@
       <nav class="s-tabs" role="tablist" aria-label="设置分类">
         <button type="button" class="s-tab active" role="tab" aria-selected="true" data-tab="look">外观</button>
         <button type="button" class="s-tab" role="tab" aria-selected="false" data-tab="bubble">气泡与互动</button>
-        <button type="button" class="s-tab" role="tab" aria-selected="false" data-tab="system">联动与系统</button>
+        <button type="button" class="s-tab" role="tab" aria-selected="false" data-tab="system">
+          联动与系统<i class="tab-dot" id="systemTabDot" hidden></i>
+        </button>
       </nav>
 
       <div class="s-body">
@@ -67,6 +69,16 @@
             </label>
           </div>
           <div class="row">
+            <div class="row-label">
+              <strong>视线追踪</strong>
+              <small>眼神与头部轻微跟随鼠标</small>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="gazeFollow" checked />
+              <i></i>
+            </label>
+          </div>
+          <div class="row">
             <div class="row-label"><strong>腮红</strong></div>
             <label class="switch">
               <input type="checkbox" id="blush" checked />
@@ -100,8 +112,8 @@
           </div>
           <div class="row">
             <div class="row-label">
-              <strong>头顶台词气泡</strong>
-              <small>工作时轮换显示羽毛笔台词</small>
+              <strong>侧边台词气泡</strong>
+              <small>工作时在侧边轮换显示羽毛笔台词</small>
             </div>
             <label class="switch">
               <input type="checkbox" id="bubbleTip" checked />
@@ -157,9 +169,18 @@
             <div class="row-label"><strong>窗口位置</strong></div>
             <button type="button" id="centerPet" class="btn-inline">回到中央</button>
           </div>
-          <div class="row">
-            <div class="row-label"><strong>版本</strong></div>
-            <b id="version">—</b>
+          <div class="row row-update" id="updateRow">
+            <div class="row-label">
+              <strong>版本 <b id="version">—</b></strong>
+              <small id="updateSub">点击检查是否有新版本</small>
+            </div>
+            <div class="update-actions">
+              <button type="button" id="releaseBtn" class="btn-inline" hidden>发布页</button>
+              <button type="button" id="updateBtn" class="btn-inline">检查更新</button>
+            </div>
+            <div class="update-progress" id="updateProgress" hidden>
+              <i id="updateProgressFill"></i>
+            </div>
           </div>
         </div>
       </div>

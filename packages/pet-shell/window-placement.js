@@ -160,3 +160,42 @@ export function placeSideBubble(workArea, petBounds, bubbleSize, opts = {}) {
   return { x: clamped.x, y: clamped.y, side }
 }
 
+/**
+ * 侧边思考气泡随桌宠大小（0.6–1.6）的缩放系数。
+ * 伴随角色头侧的装饰性气泡直接 1:1 紧跟桌宠比例（夹在 0.65–1.5），保持头身视觉协调。
+ *
+ * @param {number} petScale
+ * @returns {number}
+ */
+export function bubbleZoomForPetScale(petScale) {
+  const s = Number.isFinite(petScale) && petScale > 0 ? petScale : 1
+  return Math.round(Math.min(1.5, Math.max(0.65, s)) * 100) / 100
+}
+
+/**
+ * 右键菜单随桌宠大小（0.6–1.6）的缩放系数。
+ * 菜单含文字与按钮，采用温和阻尼曲线（0.82–1.25）：明显随桌宠变大变小，
+ * 同时避免极小时文字不可读、极大时占满屏幕。
+ *
+ * @param {number} petScale
+ * @returns {number}
+ */
+export function menuZoomForPetScale(petScale) {
+  const s = Number.isFinite(petScale) && petScale > 0 ? petScale : 1
+  const damped = 1 + (s - 1) * 0.45
+  return Math.round(Math.min(1.25, Math.max(0.82, damped)) * 1000) / 1000
+}
+
+/**
+ * 侧边文字台词气泡随桌宠大小（0.6–1.6）的缩放系数。
+ * 介于纯图标水泡与菜单之间（0.72–1.4）：明显随桌宠变大变小，同时保住 6 句羽毛笔文案的可读性。
+ *
+ * @param {number} petScale
+ * @returns {number}
+ */
+export function textBubbleZoomForPetScale(petScale) {
+  const s = Number.isFinite(petScale) && petScale > 0 ? petScale : 1
+  const damped = 1 + (s - 1) * 0.7
+  return Math.round(Math.min(1.4, Math.max(0.72, damped)) * 1000) / 1000
+}
+

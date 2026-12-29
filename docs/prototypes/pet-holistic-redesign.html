@@ -1,0 +1,607 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>昔涟桌宠 · 整体构图与视觉重构方案（真实立绘 1:1 预览）</title>
+    <style>
+      :root {
+        --bg: radial-gradient(circle at 22% 18%, #1d1a2a 0%, #111018 58%, #0a0a0f 100%);
+        --card: rgba(255, 255, 255, 0.035);
+        --border: rgba(255, 255, 255, 0.085);
+        --text: #f3eff7;
+        --sub: #a69fb5;
+        --bar: rgba(15, 14, 22, 0.88);
+        --accent: #e889a6;
+        --accent-strong: #de7c9c;
+        --violet: #a98bd8;
+      }
+
+      body[data-wall="light"] {
+        --bg: radial-gradient(circle at 20% 15%, #f6edf2 0%, #eae5f0 52%, #e0e4ee 100%);
+        --card: rgba(255, 255, 255, 0.58);
+        --border: rgba(39, 35, 44, 0.085);
+        --text: #27232c;
+        --sub: #676073;
+        --bar: rgba(255, 255, 255, 0.88);
+      }
+
+      * {
+        margin: 0;
+        padding: 0;
+        box-sizing: border-box;
+      }
+
+      body {
+        min-height: 100vh;
+        background: var(--bg);
+        color: var(--text);
+        font-family: "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+        -webkit-font-smoothing: antialiased;
+        transition: background 240ms ease, color 240ms ease;
+      }
+
+      .bar {
+        position: sticky;
+        top: 0;
+        z-index: 40;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 12px 26px;
+        background: var(--bar);
+        backdrop-filter: blur(14px);
+        border-bottom: 1px solid var(--border);
+      }
+      .bar h1 {
+        font-size: 15px;
+        font-weight: 700;
+      }
+      .bar p {
+        font-size: 12px;
+        color: var(--sub);
+        margin-top: 2px;
+      }
+      .controls {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 10px;
+      }
+      .seg {
+        display: inline-flex;
+        padding: 2px;
+        border-radius: 7px;
+        background: rgba(130, 122, 148, 0.14);
+        border: 1px solid var(--border);
+      }
+      .seg button,
+      .act-btn {
+        border: 0;
+        background: transparent;
+        color: var(--sub);
+        font: inherit;
+        font-size: 12px;
+        padding: 5px 10px;
+        border-radius: 5px;
+        cursor: pointer;
+      }
+      .seg button.active {
+        background: #fff;
+        color: #27232c;
+        font-weight: 600;
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+      }
+      .act-btn {
+        background: rgba(232, 137, 166, 0.16);
+        color: #f4acc4;
+        border: 1px solid rgba(232, 137, 166, 0.38);
+        font-weight: 600;
+      }
+      body[data-wall="light"] .act-btn {
+        color: #cf6789;
+      }
+
+      main {
+        max-width: 1420px;
+        margin: 0 auto;
+        padding: 26px 24px 60px;
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(410px, 1fr));
+        gap: 24px;
+      }
+
+      .card {
+        border-radius: 14px;
+        background: var(--card);
+        border: 1px solid var(--border);
+        padding: 18px 20px 20px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+      .card h2 {
+        font-size: 14.5px;
+        font-weight: 700;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .tag {
+        font-size: 10.5px;
+        font-weight: 600;
+        padding: 2px 6px;
+        border-radius: 4px;
+        background: rgba(232, 137, 166, 0.16);
+        color: #f2a3bc;
+        border: 1px solid rgba(232, 137, 166, 0.35);
+      }
+      body[data-wall="light"] .tag {
+        color: #cf6789;
+      }
+      .card-desc {
+        font-size: 12px;
+        line-height: 1.6;
+        color: var(--sub);
+      }
+
+      /* 真实桌面感舞台（包含真实昔涟透明底立绘截图） */
+      .stage {
+        position: relative;
+        height: 320px;
+        border-radius: 12px;
+        border: 1px dashed var(--border);
+        overflow: hidden;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+
+      .pet-live {
+        position: relative;
+        width: 210px;
+        height: 242px;
+        pointer-events: none;
+        user-select: none;
+        flex: none;
+      }
+      .pet-live img {
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+        display: block;
+      }
+
+      /* 通用无框应用图标 */
+      .app-ico {
+        width: 20px;
+        height: 20px;
+        display: grid;
+        place-items: center;
+        flex: none;
+      }
+      .app-ico svg {
+        width: 20px;
+        height: 20px;
+        display: block;
+      }
+
+      /* 迷你精致羽毛笔（彻底摆脱 48×30 傻大块头，改用 16px 灵动小笔尖轻摇） */
+      .mini-quill {
+        width: 15px;
+        height: 15px;
+        flex: none;
+        display: inline-block;
+        background: url(../../packages/pet-shell/renderer/assets/bubble-quill.png) center / contain no-repeat;
+        transform-origin: 18% 85%;
+        animation: quillWrite 1.6s ease-in-out infinite;
+      }
+      @keyframes quillWrite {
+        0%, 100% { transform: rotate(0deg) translate(0, 0); }
+        25% { transform: rotate(-10deg) translate(1px, -1px); }
+        50% { transform: rotate(6deg) translate(2px, 0); }
+        75% { transform: rotate(-6deg) translate(0.5px, -0.5px); }
+      }
+
+      .wave-dots {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+      }
+      .wave-dots i {
+        width: 4px;
+        height: 4px;
+        border-radius: 50%;
+        background: #e889a6;
+        opacity: 0.45;
+        animation: dotWave 1.4s ease-in-out infinite;
+      }
+      .wave-dots i:nth-child(2) { animation-delay: 0.2s; background: #c896dc; }
+      .wave-dots i:nth-child(3) { animation-delay: 0.4s; background: #a98bd8; }
+      @keyframes dotWave {
+        0%, 60%, 100% { transform: translateY(0); opacity: 0.42; }
+        30% { transform: translateY(-3px); opacity: 1; }
+      }
+
+      @keyframes floatSoft {
+        0%, 100% { transform: translateY(0); }
+        50% { transform: translateY(-2.5px); }
+      }
+
+      /* =====================================================================
+         方案一：「合一星笺」—— 一个会呼吸舒展的统一琉璃气泡（永不叠两块）
+         ===================================================================== */
+      .s1-scene {
+        position: relative;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 100%;
+        height: 100%;
+      }
+      .s1-pet {
+        transform: translateX(48px) translateY(8px);
+      }
+      .s1-unified {
+        position: absolute;
+        right: calc(50% + 42px);
+        top: 66px;
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        max-width: 215px;
+        padding: 7px 12px;
+        border-radius: 20px;
+        background: radial-gradient(
+          circle at 22% 18%,
+          rgba(255, 255, 255, 0.94) 0%,
+          rgba(255, 244, 251, 0.82) 52%,
+          rgba(232, 218, 252, 0.68) 100%
+        );
+        backdrop-filter: blur(10px);
+        border: 1px solid rgba(255, 255, 255, 0.82);
+        box-shadow:
+          0 7px 20px rgba(26, 16, 46, 0.18),
+          0 0 0 1px rgba(232, 137, 166, 0.28),
+          inset 0 2px 5px rgba(255, 255, 255, 0.92);
+        color: #32283a;
+        animation: floatSoft 3.6s ease-in-out infinite;
+        transition: all 300ms cubic-bezier(0.22, 1, 0.36, 1);
+      }
+      .s1-icons {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        flex: none;
+      }
+      .s1-divider {
+        width: 1px;
+        height: 15px;
+        background: rgba(224, 123, 155, 0.36);
+        flex: none;
+      }
+      .s1-talk {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font-size: 11.5px;
+        line-height: 1.38;
+        font-weight: 500;
+        min-width: 0;
+      }
+      .s1-trail {
+        position: absolute;
+        border-radius: 50%;
+        background: radial-gradient(circle at 30% 30%, #fff 0%, rgba(244, 224, 248, 0.78) 100%);
+        border: 1px solid rgba(255, 255, 255, 0.85);
+        box-shadow: 0 2px 6px rgba(26, 16, 46, 0.15), 0 0 0 1px rgba(232, 137, 166, 0.28);
+      }
+      .s1-trail.lg { width: 9px; height: 9px; right: -10px; bottom: 0px; }
+      .s1-trail.sm { width: 5.5px; height: 5.5px; right: -17px; bottom: -7px; }
+
+      /* =====================================================================
+         方案二：「头泡 + 底座轻字幕」—— 对称剧场构图（重心极稳、绝不偏沉）
+         ===================================================================== */
+      .s2-scene {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        width: 100%;
+        height: 100%;
+      }
+      .s2-pet {
+        transform: translateY(-10px);
+      }
+      /* 右上头侧：极轻巧的 Agent 琉璃小水泡 */
+      .s2-agent {
+        position: absolute;
+        left: calc(50% + 56px);
+        top: 52px;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 7px 11px;
+        border-radius: 999px;
+        background: radial-gradient(circle at 26% 18%, rgba(255, 255, 255, 0.94) 0%, rgba(255, 244, 251, 0.78) 50%, rgba(232, 218, 252, 0.62) 100%);
+        border: 1px solid rgba(255, 255, 255, 0.8);
+        box-shadow: 0 6px 16px rgba(26, 16, 46, 0.16), 0 0 0 1px rgba(232, 137, 166, 0.26);
+        animation: floatSoft 3.4s ease-in-out infinite;
+      }
+      .s2-agent .dot1 {
+        position: absolute;
+        left: -9px;
+        bottom: -1px;
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: rgba(255, 248, 253, 0.92);
+        border: 1px solid rgba(232, 137, 166, 0.38);
+      }
+      .s2-agent .dot2 {
+        position: absolute;
+        left: -15px;
+        bottom: -7px;
+        width: 5px;
+        height: 5px;
+        border-radius: 50%;
+        background: rgba(255, 248, 253, 0.88);
+        border: 1px solid rgba(232, 137, 166, 0.35);
+      }
+      /* 脚下秋千正下方：剧场底座轻字幕 */
+      .s2-subtitle {
+        position: absolute;
+        bottom: 20px;
+        left: 50%;
+        transform: translateX(-50%);
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        max-width: 280px;
+        padding: 5px 14px;
+        border-radius: 999px;
+        background: rgba(24, 19, 34, 0.62);
+        backdrop-filter: blur(10px);
+        border: 1px solid rgba(242, 163, 188, 0.28);
+        color: #faf2f6;
+        font-size: 11.5px;
+        letter-spacing: 0.3px;
+        white-space: nowrap;
+        box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22);
+        transition: opacity 280ms ease, transform 280ms ease;
+      }
+      body[data-wall="light"] .s2-subtitle {
+        background: rgba(255, 252, 254, 0.82);
+        border-color: rgba(232, 137, 166, 0.32);
+        color: #34293d;
+        box-shadow: 0 4px 14px rgba(46, 42, 51, 0.09);
+      }
+      .s2-subtitle.hidden-talk {
+        opacity: 0;
+        transform: translateX(-50%) translateY(4px);
+      }
+
+      /* =====================================================================
+         方案三：「微影极简」—— 超轻侧边双层微件（把 95% 视觉权重还给昔涟）
+         ===================================================================== */
+      .s3-scene {
+        position: relative;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 100%;
+        height: 100%;
+      }
+      .s3-pet {
+        transform: translateX(46px) translateY(8px);
+      }
+      .s3-stack {
+        position: absolute;
+        right: calc(50% + 42px);
+        top: 72px;
+        display: flex;
+        flex-direction: column;
+        align-items: flex-end;
+        gap: 7px;
+      }
+      .s3-icon-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 5px 9px;
+        border-radius: 9px;
+        background: rgba(255, 252, 254, 0.16);
+        backdrop-filter: blur(12px);
+        border: 1px solid rgba(255, 255, 255, 0.22);
+        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18);
+      }
+      body[data-wall="light"] .s3-icon-pill {
+        background: rgba(255, 255, 255, 0.78);
+        border-color: rgba(39, 35, 44, 0.1);
+        box-shadow: 0 3px 10px rgba(39, 35, 44, 0.07);
+      }
+      .s3-caption {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        max-width: 210px;
+        padding: 5px 10px;
+        border-radius: 7px;
+        background: rgba(22, 18, 30, 0.58);
+        backdrop-filter: blur(12px);
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        color: rgba(250, 243, 248, 0.94);
+        font-size: 11px;
+        line-height: 1.4;
+        transition: opacity 260ms ease, transform 260ms ease;
+      }
+      body[data-wall="light"] .s3-caption {
+        background: rgba(255, 255, 255, 0.82);
+        border-color: rgba(39, 35, 44, 0.09);
+        color: #32283a;
+      }
+      .s3-caption.hidden-talk {
+        opacity: 0;
+        transform: translateY(-3px);
+      }
+    </style>
+  </head>
+  <body data-wall="dark">
+    <header class="bar">
+      <div>
+        <h1>昔涟桌宠 · 整体美观重构方案（真实昔涟 Live2D 1:1 构图）</h1>
+        <p>核心减法：解决“侧边上下堆两块杂乱浮窗”与“48px 羽毛笔过大抢戏”的根因</p>
+      </div>
+      <div class="controls">
+        <button type="button" class="act-btn" id="toggleTalkBtn">切换：有台词 / 仅 Agent 运行</button>
+        <button type="button" class="act-btn" id="nextLineBtn">换一句台词</button>
+        <div class="seg" id="cntSwitch">
+          <button type="button" class="active" data-cnt="1">1 个 Agent</button>
+          <button type="button" data-cnt="2">2 个 Agent</button>
+        </div>
+        <div class="seg" id="wallSwitch">
+          <button type="button" class="active" data-wall="dark">深色桌面</button>
+          <button type="button" data-wall="light">浅色桌面</button>
+        </div>
+      </div>
+    </header>
+
+    <main>
+      <!-- 方案一：合一星笺 -->
+      <article class="card">
+        <h2>方案一 · 「合一星笺」一体化呼吸气泡 <span class="tag">整体最干净</span></h2>
+        <p class="card-desc">
+          <b>彻底告别“侧边叠两个气泡”！</b>Agent 图标和羽毛笔台词合二为一：平时是小巧琉璃水泡；有台词时同一个水泡平滑舒展出「图标 | 迷你羽毛笔 + 台词」，6 秒后自动缩回。昔涟身侧永远只有 1 个干净焦点。
+        </p>
+        <div class="stage">
+          <div class="s1-scene">
+            <div class="s1-unified" id="s1Bubble"></div>
+            <div class="pet-live s1-pet">
+              <img src="../screenshots/state-running.png" alt="昔涟" />
+            </div>
+          </div>
+        </div>
+      </article>
+
+      <!-- 方案二：对称剧场构图 -->
+      <article class="card">
+        <h2>方案二 · 「头泡 + 底座轻字幕」对称构图 <span class="tag">重心最稳</span></h2>
+        <p class="card-desc">
+          利用昔涟坐秋千的对称美：头侧只放一颗极小巧的 Agent 琉璃水泡；台词挪到<b>秋千正下方</b>做成电影/剧场式轻字幕条。不挤同一侧、不挡桂冠和翅膀，画面像游戏角色展示一样平衡。
+        </p>
+        <div class="stage">
+          <div class="s2-scene">
+            <div class="pet-live s2-pet">
+              <img src="../screenshots/state-running.png" alt="昔涟" />
+            </div>
+            <div class="s2-agent" id="s2Agent"></div>
+            <div class="s2-subtitle" id="s2Sub"></div>
+          </div>
+        </div>
+      </article>
+
+      <!-- 方案三：微影极简 -->
+      <article class="card">
+        <h2>方案三 · 「微影极简」超轻透明侧边轴 <span class="tag">极度克制</span></h2>
+        <p class="card-desc">
+          大幅降低气泡的视觉重量：去掉所有厚白底与繁复圆点装饰，改用<b>超薄半透磨砂微件 + 15px 灵动小羽毛笔</b>。深色壁纸下像原生系统 HUD 一样通透融入，把 95% 的目光完完整整留给昔涟本尊。
+        </p>
+        <div class="stage">
+          <div class="s3-scene">
+            <div class="s3-stack">
+              <div class="s3-icon-pill" id="s3Icons"></div>
+              <div class="s3-caption" id="s3Cap"></div>
+            </div>
+            <div class="pet-live s3-pet">
+              <img src="../screenshots/state-running.png" alt="昔涟" />
+            </div>
+          </div>
+        </div>
+      </article>
+    </main>
+
+    <script>
+      const ICONS = [
+        `<span class="app-ico"><svg viewBox="0 0 24 24"><defs><linearGradient id="ag" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#ff6b6b"/><stop offset="45%" stop-color="#f7c948"/><stop offset="75%" stop-color="#38d9a9"/><stop offset="100%" stop-color="#4d6bfe"/></linearGradient></defs><path d="M12 3.2c1.2 0 2.1.8 2.8 2.4l4.8 11.7c.7 1.6-.4 2.8-1.7 2.2-1.8-.9-3.6-2.8-5.9-2.8s-4.1 1.9-5.9 2.8c-1.3.6-2.4-.6-1.7-2.2L9.2 5.6C9.9 4 10.8 3.2 12 3.2z" fill="url(#ag)"/></svg></span>`,
+        `<span class="app-ico"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#10a37f"/><path d="M12 6.2a2.6 2.6 0 0 1 2.3 1.4l1.7 1a2.6 2.6 0 0 1 .9 3.5 2.6 2.6 0 0 1-.9 3.5l-1.7 1a2.6 2.6 0 0 1-4.6 0l-1.7-1a2.6 2.6 0 0 1-.9-3.5 2.6 2.6 0 0 1 .9-3.5l1.7-1A2.6 2.6 0 0 1 12 6.2z" fill="none" stroke="#fff" stroke-width="1.6"/></svg></span>`,
+      ]
+      const LINES = [
+        '少女思考中...',
+        '正在调用工具...',
+        '迷迷迷...迷迷！',
+        '正在构思新故事...',
+        '正在落笔...',
+      ]
+
+      let agentCount = 1
+      let showTalk = true
+      let lineIdx = 0
+
+      function renderAll() {
+        const icons = ICONS.slice(0, agentCount).join('')
+        const line = LINES[lineIdx]
+        const dots = '<span class="wave-dots"><i></i><i></i><i></i></span>'
+
+        // 方案一：合一星笺
+        const s1 = document.getElementById('s1Bubble')
+        if (showTalk) {
+          s1.innerHTML =
+            `<span class="s1-icons">${icons}</span>` +
+            `<span class="s1-divider"></span>` +
+            `<span class="s1-talk"><i class="mini-quill"></i><span>${line}</span></span>` +
+            `<span class="s1-trail lg"></span><span class="s1-trail sm"></span>`
+        } else {
+          s1.innerHTML =
+            `<span class="s1-icons">${icons}</span>` +
+            (agentCount === 1 ? dots : '') +
+            `<span class="s1-trail lg"></span><span class="s1-trail sm"></span>`
+        }
+
+        // 方案二：对称剧场构图
+        document.getElementById('s2Agent').innerHTML =
+          icons + (agentCount === 1 ? dots : '') + '<span class="dot1"></span><span class="dot2"></span>'
+        const s2Sub = document.getElementById('s2Sub')
+        s2Sub.innerHTML = `<i class="mini-quill"></i><span>${line}</span>`
+        s2Sub.classList.toggle('hidden-talk', !showTalk)
+
+        // 方案三：微影极简
+        document.getElementById('s3Icons').innerHTML = icons + (agentCount === 1 ? dots : '')
+        const s3Cap = document.getElementById('s3Cap')
+        s3Cap.innerHTML = `<i class="mini-quill"></i><span>${line}</span>`
+        s3Cap.classList.toggle('hidden-talk', !showTalk)
+      }
+
+      document.getElementById('toggleTalkBtn').addEventListener('click', () => {
+        showTalk = !showTalk
+        renderAll()
+      })
+      document.getElementById('nextLineBtn').addEventListener('click', () => {
+        lineIdx = (lineIdx + 1) % LINES.length
+        showTalk = true
+        renderAll()
+      })
+
+      function wireSeg(id, fn) {
+        const el = document.getElementById(id)
+        el.addEventListener('click', (e) => {
+          const btn = e.target.closest('button')
+          if (!btn) return
+          for (const b of el.querySelectorAll('button')) b.classList.toggle('active', b === btn)
+          fn(btn)
+        })
+      }
+      wireSeg('cntSwitch', (btn) => {
+        agentCount = Number(btn.dataset.cnt)
+        renderAll()
+      })
+      wireSeg('wallSwitch', (btn) => {
+        document.body.dataset.wall = btn.dataset.wall
+      })
+
+      renderAll()
+    </script>
+  </body>
+</html>

@@ -70,9 +70,6 @@ function renderDeepSeekFooter(tokens) {
   }
 
   const totalText = formatTokens(tokens?.total)
-  const hitRate = tokens?.cacheHitRate
-  const hitPct = hitRate === null || hitRate === undefined ? null : Math.max(0, Math.min(100, Math.round(hitRate * 100)))
-  const cacheText = hitPct === null ? '—' : `${hitPct}%`
 
   const strip = document.createElement('div')
   strip.className = 'ctx-strip'
@@ -89,31 +86,20 @@ function renderDeepSeekFooter(tokens) {
   label.textContent = peakText
   left.append(dot, label)
 
-  const right = document.createElement('div')
-  right.className = 'ctx-right'
-  const tokSpan = document.createElement('span')
-  const tokBold = document.createElement('b')
-  tokBold.textContent = totalText
-  tokSpan.append(tokBold)
+  row.append(left)
 
-  const cacheSpan = document.createElement('span')
-  const cacheBold = document.createElement('b')
-  cacheBold.textContent = cacheText
-  cacheSpan.append('缓存 ', cacheBold)
-  right.append(tokSpan, cacheSpan)
-
-  row.append(left, right)
-  strip.append(row)
-
-  if (hitPct !== null) {
-    const bar = document.createElement('div')
-    bar.className = 'ctx-bar'
-    const fill = document.createElement('i')
-    fill.style.width = `${hitPct}%`
-    bar.append(fill)
-    strip.append(bar)
+  if (totalText !== '—') {
+    const right = document.createElement('div')
+    right.className = 'ctx-right'
+    const tokSpan = document.createElement('span')
+    const tokBold = document.createElement('b')
+    tokBold.textContent = totalText
+    tokSpan.append(tokBold)
+    right.append(tokSpan)
+    row.append(right)
   }
 
+  strip.append(row)
   return strip
 }
 
@@ -123,10 +109,20 @@ function render() {
     { selectedSource, dismissedIds, decidedUrgentIds },
     Date.now(),
   )
+  if (selectedSource !== null && !view.sources.some((s) => s.id === selectedSource)) {
+    selectedSource = null
+  }
 
   // 1. 头部全局态势（去胶囊化：呼吸圆点 + 纯文字）
   globalPillEl.dataset.tone = view.globalPill.tone
   globalPillEl.textContent = view.globalPill.text
+
+  // 1b. 有新版本时在设置按钮 ⚙ 上亮轻提示红点（零弹窗打扰）
+  if (settingsBtnEl) {
+    const ver = rawData?.updateAvailable
+    settingsBtnEl.classList.toggle('has-update', Boolean(ver))
+    settingsBtnEl.title = ver ? `设置（发现新版本 v${ver}）` : '设置'
+  }
 
   // 2. 一体式 6px 柔方通道槽（含「全部」+ 各来源）
   sourceBarEl.replaceChildren()

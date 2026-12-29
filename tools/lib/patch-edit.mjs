@@ -8,8 +8,13 @@ function profile(text) {
   const doc = parseDocument(text, { schema: 'core', logLevel: 'silent' })
   const problem = doc.errors[0] ?? doc.warnings[0]
   if (problem) throw new Error('无法安全解析 cordis.patch.yml：' + problem.message)
-  // 兼容旧安装器删完最后一条后留下的空文件。
-  if (doc.contents === null) doc.contents = doc.createNode([])
+  // 空文件和只有注释的文件没有根节点。仅有文档标记时 yaml 会生成空标量。
+  const root = doc.contents
+  if (root === null || (isScalar(root) && root.value === null && root.source === '' && !root.tag && !root.anchor)) {
+    doc.contents = doc.createNode([])
+    if (root?.comment) doc.contents.comment = root.comment
+    if (root?.commentBefore) doc.contents.commentBefore = root.commentBefore
+  }
   if (!isSeq(doc.contents)) throw new Error('cordis.patch.yml 顶层必须是数组')
   for (const block of doc.contents.items) {
     if (!isMap(block)) throw new Error('profile 数组的每一项都必须是映射')
@@ -80,7 +85,10 @@ export function hasPluginRow(text, rowId = ROW_ID) {
 }
 
 export function readPluginRowPath(text, rowId = ROW_ID) {
-  const { mount, overrides } = locate(profile(text), rowId)
+  const doc = profile(text)
+  // 未定义的别名要到解析引用时才会报错。即使无需改写，也要在登记前发现。
+  doc.toJS()
+  const { mount, overrides } = locate(doc, rowId)
   return mount?.row.get('name') ?? overrides.find(row => row.has('name'))?.get('name') ?? null
 }
 
@@ -145,6 +153,8 @@ export function addPluginRow(text, opts = {}) {
 /** 仅移除匹配的手写挂载。迁移至 bundle 时把用户设置转为按 id 应用的覆盖项。 */
 export function removePluginRow(text, rowId = ROW_ID, bundleName = null) {
   const doc = profile(text)
+  // 官方安装没有 insert 可追加，需显式写回上面补出的空数组。已有 [] 保持原文。
+  if (bundleName && !doc.contents.range) return { text: render(doc, text), changed: true, removed: 0 }
   const { mount, overrides } = locate(doc, rowId)
   if (!mount || !looksLikePluginEntryPath(mount.row.get('name'))) return { text, changed: false, removed: 0 }
   const { block, list, row } = mount

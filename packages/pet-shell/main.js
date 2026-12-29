@@ -10,7 +10,7 @@
  *     而不是 Electron 默认的 userData（在 AppData，会被拒）
  */
 
-import { app, BrowserWindow, Menu, Tray, globalShortcut, ipcMain, nativeImage, protocol, screen } from 'electron'
+import { app, BrowserWindow, Menu, Tray, globalShortcut, ipcMain, nativeImage, net, protocol, screen, shell } from 'electron'
 import { createHash } from 'node:crypto'
 import { execFileSync, execSync, spawnSync } from 'node:child_process'
 import http from 'node:http'
@@ -47,9 +47,18 @@ import {
   serializeSettings,
 } from './settings.js'
 import { TRAY_TOOLTIP, TOGGLE_SHORTCUT, buildTrayMenuTemplate, trayActionFor } from './tray-model.js'
-import { centerInWorkArea, placeSideBubble, pointNearRect, resizeAroundBottomCenter } from './window-placement.js'
+import {
+  bubbleZoomForPetScale,
+  centerInWorkArea,
+  menuZoomForPetScale,
+  placeSideBubble,
+  pointNearRect,
+  resizeAroundBottomCenter,
+} from './window-placement.js'
 import { buildWorkingAgentsView } from './renderer/agent-bubble-model.js'
 import { createAgentIconResolver } from './agent-icons.js'
+import { computeGazeTarget } from './renderer/gaze-math.js'
+import { createUpdater } from './updater.js'
 import { readFile } from 'node:fs/promises'
 import { dirname, extname, join, normalize } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -96,7 +105,7 @@ const HEIGHT = Number(process.env.PET_HEIGHT ?? 300)
 // ── 设置 + 托盘 ──────────────────────────────────────────────────────
 /** 设置窗尺寸（方案 2 · 笺顶细线 3 Tab：外观 / 气泡与互动 / 联动与系统） */
 const SETTINGS_WIDTH = 392
-const SETTINGS_HEIGHT = 412
+const SETTINGS_HEIGHT = 452
 /** 设置小窗：关闭即销毁（下次重开重新读设置） */
 let settingsWin = null
 /** 托盘：整个进程一个 */
@@ -166,8 +175,7 @@ function sendMirror(win, reason) {
 function sendBehavior(win, reason) {
   if (!win || win.isDestroyed()) return
   const clickInteraction = dndMode ? false : settings.behavior.clickInteraction
-  const bubble = dndMode ? false : settings.behavior.bubble
-  const { blush } = settings.behavior
+  const { bubble, blush } = settings.behavior
   if (!win.webContents.isDestroyed()) {
     win.webContents.send('pet:behavior', { clickInteraction, bubble, blush })
   }
@@ -184,6 +192,53 @@ function sendBehavior(win, reason) {
  * 摸头/点按钮/拖拽时她不会跟着鼠标乱翻（用户明确要求）。
  * ⚠️ 方向约定（左→镜像开）是推断的，用户实机确认若感觉反了，把比较改成 `>` 即可（一行）。
  */
+/** 视线追踪状态：记录光标静止时间（静止 4.5s 后眼神自然回正）与上次发送值（节流） */
+const GAZE_IDLE_RETURN_MS = 4500
+let gazeLastCursor = null
+let gazeLastMoveAt = 0
+let gazeLastSent = { x: 0, y: 0, enabled: true }
+
+function pushGaze(win, x, y, enabled, force = false) {
+  if (!win || win.isDestroyed() || win.webContents.isDestroyed()) return
+  const changed =
+    force ||
+    enabled !== gazeLastSent.enabled ||
+    Math.abs(x - gazeLastSent.x) >= 0.015 ||
+    Math.abs(y - gazeLastSent.y) >= 0.015
+  if (!changed) return
+  gazeLastSent = { x, y, enabled }
+  win.webContents.send('pet:gaze', gazeLastSent)
+}
+
+function maybePushGaze(win, cursor) {
+  const enabled = settings.appearance.gazeFollow !== false
+  if (!enabled) {
+    pushGaze(win, 0, 0, false)
+    return
+  }
+  const now = Date.now()
+  if (gazeLastCursor === null || Math.abs(cursor.x - gazeLastCursor.x) > 1 || Math.abs(cursor.y - gazeLastCursor.y) > 1) {
+    gazeLastCursor = { x: cursor.x, y: cursor.y }
+    gazeLastMoveAt = now
+  }
+  // 光标久不动时自然看回正前方，不一直死盯角落
+  if (now - gazeLastMoveAt > GAZE_IDLE_RETURN_MS) {
+    pushGaze(win, 0, 0, true)
+    return
+  }
+  const b = win.getBounds()
+  const anchorX = b.x + b.width / 2
+  const anchorY = b.y + b.height * 0.42
+  const target = computeGazeTarget({
+    cursorX: cursor.x,
+    cursorY: cursor.y,
+    anchorX,
+    anchorY,
+    mirrored: effectiveMirrorState(),
+  })
+  pushGaze(win, target.x, target.y, true)
+}
+
 function maybeAutoFace(win, cursor) {
   if (!settings.appearance.autoFace) {
     autoMirrorPending = null
@@ -381,12 +436,14 @@ const STAMP_FILES = [
   'main.js',
   'pet-hub.js',
   'adapters/codex-watcher.js',
+  'adapters/agy-watcher.js',
   'hit-test.js',
   'sse-link.js',
   'renderer/pet.js',
   'renderer/pet.css',
   'renderer/index.html',
   'renderer/live2d.js',
+  'renderer/gaze-math.js',
   'renderer/hit-math.js',
   'renderer/motion-policy.js',
   'renderer/menu.js',
@@ -694,7 +751,7 @@ function postControl(action, payload) {
 
 /**
  * GET 一个 JSON 端点（插件的 /state 等）。
- * 打开操作面板时要现拉一次会话列表 —— 渲染端的状态帧只带"当前会话"的用量，没有完整列表。
+ * DSH 状态帧和打开操作面板共用这条查询，超时或断线时保留上一次有效快照。
  * 失败不抛：面板照常弹出，只是列表空着（`status: 0` / 非 200 都走这里）。
  */
 function getJson(path) {
@@ -703,6 +760,7 @@ function getJson(path) {
       let text = ''
       res.setEncoding('utf8')
       res.on('data', (c) => (text += c))
+      res.on('error', (error) => resolve({ status: 0, error: error.message }))
       res.on('end', () => {
         let parsed
         try {
@@ -714,6 +772,7 @@ function getJson(path) {
       })
     })
     req.on('error', (error) => resolve({ status: 0, error: error.message }))
+    req.setTimeout(2000, () => req.destroy(new Error('timeout')))
     req.end()
   })
 }
@@ -907,6 +966,8 @@ function startHitTestLoop(win) {
     if (dndMode) {
       if (draggingNow) cancelDrag(win, 'dnd')
       applyIgnore(win, true)
+      // 勿扰模式只做点击穿透与禁气泡，视线追踪不干扰操作，应保持运行
+      maybePushGaze(win, screen.getCursorScreenPoint())
       return
     }
     if (draggingExpired({ draggingNow, lastAt: draggingLastAt, now: Date.now(), staleMs: DRAG_STALE_MS })) {
@@ -928,6 +989,8 @@ function startHitTestLoop(win) {
     const p = screen.getCursorScreenPoint()
     // 自动朝向：每帧顺手判一次（内部有 300ms 防抖，不需要额外定时器）
     maybeAutoFace(win, p)
+    // 视线追踪（眼神 + 轻微转头）：利用 60Hz 全局光标，穿透态也能稳定追踪
+    maybePushGaze(win, p)
     const b = win.getBounds()
     // ⚠️ 映射基准是**渲染端的坐标系**（maskStage），不是窗口的（b）。
     //    两者不一致时以渲染端为准 —— 掩码本来就是照着它的坐标系生成的。
@@ -1017,11 +1080,11 @@ const MENU_HEIGHT = 240
 /** 审批小窗尺寸：要放下工具名 + 多行命令 + 理由（两行）+ 两个按钮 + 提示行 */
 const APPROVAL_WIDTH = 340
 const APPROVAL_HEIGHT = 218
-/** 侧边「正在工作的 Agent」图标气泡小窗尺寸（随运行中图标数弹性缩放宽高） */
+/** 侧边「合一星笺」一体化呼吸气泡小窗尺寸（平时紧凑水泡，有台词时平滑舒展） */
 const AGENT_BUBBLE_MIN_WIDTH = 44
-const AGENT_BUBBLE_MAX_WIDTH = 220
-const AGENT_BUBBLE_MIN_HEIGHT = 40
-const AGENT_BUBBLE_MAX_HEIGHT = 72
+const AGENT_BUBBLE_MAX_WIDTH = 320
+const AGENT_BUBBLE_MIN_HEIGHT = 38
+const AGENT_BUBBLE_MAX_HEIGHT = 100
 /**
  * 卡片外留给「粉调阴影」的边距 —— **窗口 = 卡片 + 2×这个值**。
  *
@@ -1036,19 +1099,19 @@ const CARD_SHADOW_PAD = 32
 /** 审批小窗（第三个窗口）：审批来了自动弹，点完就关 */
 let approvalWin = null
 let lastApprovalFrame = null
-/** 侧边工作 Agent 图标气泡小窗（第四个窗口）：有 Agent 工作中时浮在昔涟侧边，空闲时自动隐藏 */
+/** 侧边一体化呼吸气泡小窗（第四个窗口）：统一承载运行中 Agent 图标与昔涟羽毛笔台词 */
 let agentBubbleWin = null
 let currentAgentBubbleWidth = 82
 let currentAgentBubbleHeight = 46
 let lastAgentBubbleSide = 'right'
 let lastAgentBubblePayload = null
+/** 当前激活的台词（6 秒后由渲染端自动清空，合并显示在一体化气泡里） */
+let activeBubbleTalk = null
 /** 模块级钩子：供 showWindow / applyDragMove / moved 联动侧边气泡 */
 let syncAgentBubbleHook = null
 let repositionAgentBubbleHook = null
 /** 当前未决审批表（供新版菜单直接展示「需要你处理」卡片并就地审批） */
 const activeApprovals = new Map()
-/** 会话列表上限（空闲会话默认折叠，活跃优先显示） */
-const MENU_SESSION_LIMIT = 8
 /** 菜单小窗：复用一个实例（hide 而不是 close，避免每次重载闪一下） */
 let menuWin = null
 /** 当前菜单卡片的目标高度（由渲染端按实际内容上报，受 MIN/MAX 约束） */
@@ -1328,8 +1391,14 @@ app.whenReady().then(async () => {
 
   // ── Pet Hub：多 Agent 状态聚合中枢（DSH + Codex + Antigravity + HTTP Ingest）──
   petHub = createPetHub({
-    // 长思考和等待工具期间 Codex 可能超过 90 秒没有落盘，完成/中断仍立即生效。
+    loadDshSnapshot: async () => {
+      if (settings.sources?.dsh === false) return null
+      const result = await getJson(`${ROUTE_PREFIX}/state`)
+      return result.status === 200 ? result.body : null
+    },
+    // 长思考和等待工具期间 Codex / AGY 可能超过 90 秒没有落盘，完成/中断仍立即生效。
     codexRunningMs: 5 * 60_000,
+    agyRunningMs: 5 * 60_000,
     onFrame: (frame) => {
       // DSH 的细粒度帧已在 startSse 里直接送给渲染端；这里只推送非 DSH 来源（Codex / AGY / Hook）
       // 或跨源聚合状态变更，确保不干扰 DSH 原有体验，同时让外部 Agent 驱动 Live2D 动作与气泡。
@@ -1337,6 +1406,9 @@ app.whenReady().then(async () => {
       const out = { ...frame }
       if (FORCED_STATE !== null && out.type === 'state') out.state = FORCED_STATE
       send(win, 'pet:frame', out)
+      if (out.type === 'state' && out.state === 'running' && typeof out.activity === 'string' && out.activity !== '') {
+        send(win, 'pet:frame', { type: 'activity', text: out.activity })
+      }
     },
     onMenuChange: (menuData) => {
       lastMenuData = menuData
@@ -1414,8 +1486,35 @@ app.whenReady().then(async () => {
       log(`设置写盘失败：${error?.message ?? error}`)
     }
   }
+  const rootDir = join(here, '..', '..')
+  const updater = createUpdater({
+    rootDir,
+    stateDir: STATE_DIR,
+    appVersion: APP_VERSION,
+    // Electron net.fetch 走 Chromium 网络栈，自动跟随 Windows 系统代理（含 Clash Verge）
+    fetchImpl: (url, opts) => net.fetch(url, opts),
+    onStateChange: (uState) => {
+      if (settingsWin !== null && !settingsWin.isDestroyed()) {
+        settingsWin.webContents.send('settings:update-state', uState)
+      }
+      if (menuWin !== null && !menuWin.isDestroyed() && lastMenuData) {
+        lastMenuData = {
+          ...lastMenuData,
+          updateAvailable: uState.status === 'available' ? uState.latestVersion : null,
+        }
+        menuWin.webContents.send('menu:data', lastMenuData)
+      }
+    },
+    log,
+  })
+  // 启动后延迟 5 秒后台静默检查一次更新（失败不打扰、不弹窗）
+  const startupUpdateTimer = setTimeout(() => {
+    updater.check({ silent: true }).catch(() => {})
+  }, 5000)
+  startupUpdateTimer.unref?.()
+
   function settingsPayload() {
-    return { appVersion: APP_VERSION, settings }
+    return { appVersion: APP_VERSION, settings, update: updater.getState() }
   }
 
   // ── 开机自动启动（2026-11-24 用户："试一试能不能做开机自动启动"）────────
@@ -1566,6 +1665,9 @@ app.whenReady().then(async () => {
     if (agentBubbleWin !== null && !agentBubbleWin.isDestroyed() && agentBubbleWin.isVisible()) {
       positionAgentBubbleWindow()
     }
+    if (menuWin !== null && !menuWin.isDestroyed() && menuWin.isVisible()) {
+      applyMenuZoomAndBounds()
+    }
     log(`大小：${next.toFixed(2)}× → 窗口 ${want.width}×${want.height}（锚底边，位置 ${pos.x},${pos.y}）`)
   }
   // 启动时立刻按设置里的倍数建窗口（还没显示，改尺寸不会闪）
@@ -1634,7 +1736,7 @@ app.whenReady().then(async () => {
     sendBehavior(win, dndMode ? '勿扰模式：开' : '勿扰模式：关')
     syncAgentBubble()
     refreshTrayMenu()
-    log(`托盘：勿扰模式 → ${dndMode ? '开（点击穿透 + 暂停互动/气泡）' : '关（恢复互动）'}`)
+    log(`托盘：勿扰模式 → ${dndMode ? '开（点击穿透 + 暂停互动）' : '关（恢复互动）'}`)
   }
   /** 显示 / 隐藏她。⚠️ 显示用 showInactive：不要抢走用户正在打的字 */
   function togglePetVisibility() {
@@ -1759,20 +1861,27 @@ app.whenReady().then(async () => {
   // ── IPC：设置读写 + 面板里的 ⚙ 入口 ──────────────────────────────
   function applySourceToggles(reason) {
     const src = settings.sources ?? { dsh: true, agy: true, codex: true }
+    petHub?.setSourceEnabled('codex', Boolean(src.codex))
     if (src.codex) {
       codexWatcher?.start?.()
     } else {
       codexWatcher?.stop?.()
-      petHub?.setSourceStatus('codex', { online: false, reconnecting: false, detail: 'Codex · 已在设置中停用' })
     }
+    petHub?.setSourceEnabled('agy', Boolean(src.agy))
     if (src.agy) {
       agyWatcher?.start?.()
     } else {
       agyWatcher?.stop?.()
-      petHub?.setSourceStatus('agy', { online: false, reconnecting: false, detail: 'Antigravity · 已在设置中停用' })
     }
-    if (!src.dsh) {
-      petHub?.setSourceStatus('dsh', { online: false, reconnecting: false, detail: 'DSH · 已在设置中停用' })
+    petHub?.setSourceEnabled('dsh', Boolean(src.dsh))
+    if (src.dsh && lastLink?.connected) {
+      petHub?.setSourceStatus('dsh', {
+        online: true,
+        reconnecting: false,
+        detail: `DSH · 已连接${lastLink?.url ? ` (${lastLink.url})` : ''}`,
+        link: lastLink,
+      })
+      if (lastSnapshot) petHub?.syncDshFrame(lastSnapshot, lastLink)
     }
     syncAgentBubble()
     log(`观测来源（${reason}）：DSH=${src.dsh ? '开' : '关'} AGY=${src.agy ? '开' : '关'} Codex=${src.codex ? '开' : '关'}`)
@@ -1801,6 +1910,9 @@ app.whenReady().then(async () => {
       autoMirrorPending = null // 开关变了就重新开始防抖，别沿用旧状态
       sendMirror(win, settings.appearance.autoFace ? '自动朝向下由鼠标决定' : '手动翻转')
     }
+    if (settings.appearance.gazeFollow !== before.appearance.gazeFollow) {
+      pushGaze(win, 0, 0, settings.appearance.gazeFollow !== false, true)
+    }
     // 行为开关：点击互动 / 头顶气泡 / 腮红 / 侧边智能体气泡 —— 不需要重启，立刻生效
     if (
       settings.behavior.clickInteraction !== before.behavior.clickInteraction ||
@@ -1808,6 +1920,7 @@ app.whenReady().then(async () => {
       settings.behavior.blush !== before.behavior.blush
     ) {
       sendBehavior(win, '设置已改')
+      syncAgentBubble()
     }
     if (
       settings.behavior.agentBubble !== before.behavior.agentBubble ||
@@ -1835,6 +1948,7 @@ app.whenReady().then(async () => {
     applyOpacity(settings.appearance.opacity)
     autoMirrorPending = null
     sendMirror(win, '恢复默认')
+    pushGaze(win, 0, 0, settings.appearance.gazeFollow !== false, true)
     sendBehavior(win, '恢复默认')
     applySourceToggles('恢复默认')
     syncAgentBubble()
@@ -1855,6 +1969,15 @@ app.whenReady().then(async () => {
     log(`设置：已将桌宠移回屏幕中央 (${pos.x},${pos.y})`)
   })
   ipcMain.on('settings:close', () => closeSettingsWindow())
+  ipcMain.handle('settings:check-update', () => updater.check({ silent: false }))
+  ipcMain.handle('settings:apply-update', () => updater.downloadAndApply({ quitApp: () => app.quit() }))
+  ipcMain.on('settings:open-release', () => {
+    const url = updater.getState().releaseUrl
+    if (typeof url === 'string' && /^https:\/\//.test(url)) {
+      shell.openExternal(url).catch((err) => log(`打开发布页失败：${err?.message ?? err}`))
+    }
+  })
+  ipcMain.on('settings:dismiss-update-result', () => updater.dismissLastResult())
   ipcMain.on('pet:open-settings', () => {
     closeMenuWindow()
     openSettingsWindow()
@@ -1989,6 +2112,7 @@ app.whenReady().then(async () => {
     if (!win.isDestroyed()) {
       win.webContents.send('pet:opacity', settings.appearance.opacity)
       win.webContents.send('pet:mirror', effectiveMirrorState())
+      pushGaze(win, 0, 0, settings.appearance.gazeFollow !== false, true)
       win.webContents.send('pet:relayout')
       sendBehavior(win, '启动')
     }
@@ -2070,21 +2194,52 @@ app.whenReady().then(async () => {
     log(`菜单切回窗口（${source}）→ ${res.ok ? '成功' : res.reason}`)
     return res
   })
-  // 新版菜单：按实际渲染高度弹性调整窗口高度
+  // 新版菜单：按实际渲染高度弹性调整窗口高度（并乘以当前菜单缩放系数）
+  function applyMenuZoomAndBounds(anchorToPet = false) {
+    if (menuWin === null || menuWin.isDestroyed()) return
+    const mz = menuZoomForPetScale(currentScale)
+    try {
+      menuWin.webContents.setZoomFactor(mz)
+    } catch {}
+    const scaledW = Math.round(MENU_WIDTH * mz)
+    const scaledH = Math.round(currentMenuHeight * mz)
+    const scaledPad = Math.round(CARD_SHADOW_PAD * mz)
+    const winW = scaledW + scaledPad * 2
+    const winH = scaledH + scaledPad * 2
+    const b = menuWin.getBounds()
+
+    if (anchorToPet && !win.isDestroyed()) {
+      const pet = win.getBounds()
+      const center = { x: pet.x + Math.round(pet.width / 2), y: pet.y + Math.round(pet.height / 2) }
+      const area = screen.getDisplayNearestPoint(center).workArea
+      let x = pet.x + pet.width + 6
+      if (x + scaledW > area.x + area.width) x = pet.x - scaledW - 6
+      if (x < area.x) x = pet.x + Math.round((pet.width - scaledW) / 2)
+      const band = contentBand(alphaMask?.data, alphaMask?.width, alphaMask?.height, pet.height, HIT_ALPHA_THRESHOLD)
+      const bodyCenterY = pet.y + (band === null ? pet.height / 2 : band.centerY)
+      const y = Math.min(
+        Math.max(area.y + 4, Math.round(bodyCenterY - scaledH / 2)),
+        area.y + area.height - scaledH - 4,
+      )
+      menuWin.setBounds({ x: Math.round(x) - scaledPad, y: y - scaledPad, width: winW, height: winH })
+      return { x: Math.round(x), y, winW, winH, scaledW, scaledH, mz }
+    }
+
+    if (b.width === winW && b.height === winH) return { x: b.x + scaledPad, y: b.y + scaledPad, winW, winH, scaledW, scaledH, mz }
+    const area = screen.getDisplayNearestPoint({ x: b.x + Math.round(b.width / 2), y: b.y + Math.round(b.height / 2) }).workArea
+    const maxY = area.y + area.height - scaledH - 4 - scaledPad
+    const minY = area.y + 4 - scaledPad
+    const nextY = Math.min(Math.max(minY, b.y), maxY)
+    menuWin.setBounds({ x: b.x, y: nextY, width: winW, height: winH })
+    return { x: b.x + scaledPad, y: nextY + scaledPad, winW, winH, scaledW, scaledH, mz }
+  }
+
   ipcMain.on('menu:resize', (_event, cardHeight) => {
     if (menuWin === null || menuWin.isDestroyed()) return
     const clamped = Math.max(MENU_MIN_HEIGHT, Math.min(MENU_MAX_HEIGHT, Math.round(Number(cardHeight) || MENU_HEIGHT)))
     const prev = currentMenuHeight
     currentMenuHeight = clamped
-    const winW = MENU_WIDTH + CARD_SHADOW_PAD * 2
-    const winH = clamped + CARD_SHADOW_PAD * 2
-    const b = menuWin.getBounds()
-    if (b.width === winW && b.height === winH) return
-    const area = screen.getDisplayNearestPoint({ x: b.x + Math.round(b.width / 2), y: b.y + Math.round(b.height / 2) }).workArea
-    const maxY = area.y + area.height - clamped - 4 - CARD_SHADOW_PAD
-    const minY = area.y + 4 - CARD_SHADOW_PAD
-    const nextY = Math.min(Math.max(minY, b.y), maxY)
-    menuWin.setBounds({ x: b.x, y: nextY, width: winW, height: winH })
+    applyMenuZoomAndBounds(false)
     if (prev !== clamped) log(`菜单窗弹性高度：${prev} → ${clamped}（请求 ${Math.round(Number(cardHeight) || 0)}）`)
   })
 
@@ -2130,70 +2285,43 @@ app.whenReady().then(async () => {
    *        inactive=true 时用 showInactive()（不抢焦点）
    */
   async function openMenuWindow(payload) {
-    // 打开时**现拉一次** /state：会话列表要按最近活跃排序、还要 token 用量。
-    // 渲染端的状态帧只带"当前会话"的用量，没有完整列表（见 reducer 的 primaryTokens）。
-    const state = await getJson(`${ROUTE_PREFIX}/state`)
-    const body = state.body
-    const dshSessions = (Array.isArray(body?.sessions) ? body.sessions : [])
-      .slice()
-      .sort((a, b) => (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0))
-      .slice(0, MENU_SESSION_LIMIT)
-
-    if (state.status === 200 && body) {
-      petHub?.syncDshSnapshot({
-        sessions: dshSessions,
-        state: body.state,
-        tokens: body?.tokens ?? payload?.tokens ?? null,
-        link: lastLink,
-      })
-    }
-
-    const hubData = petHub ? petHub.getMenuData() : { sessions: dshSessions, urgent: [], collabs: [], tokens: body?.tokens ?? null, link: lastLink }
+    // 与 SSE 共用请求，避免菜单的慢响应覆盖更新的状态。Hub 保留全部会话供气泡计数。
+    await petHub?.refreshDshSnapshot()
+    const hubData = petHub?.getMenuData() ?? { sessions: [], urgent: [], collabs: [], tokens: payload?.tokens ?? null, link: lastLink }
     const sessions = hubData.sessions
     const urgent = hubData.urgent
 
     const pet = win.getBounds()
-    const center = { x: pet.x + Math.round(pet.width / 2), y: pet.y + Math.round(pet.height / 2) }
-    const area = screen.getDisplayNearestPoint(center).workArea
-
-    // 优先放右侧；右边放不下放左侧；两侧都放不下才退回"压在桌宠上面"
-    let x = pet.x + pet.width + 6
-    if (x + MENU_WIDTH > area.x + area.width) x = pet.x - MENU_WIDTH - 6
-    if (x < area.x) x = pet.x + Math.round((pet.width - MENU_WIDTH) / 2)
-
-    // 竖直：与她的身体居中
     const band = contentBand(alphaMask?.data, alphaMask?.width, alphaMask?.height, pet.height, HIT_ALPHA_THRESHOLD)
-    const bodyCenterY = pet.y + (band === null ? pet.height / 2 : band.centerY)
-    const targetH = currentMenuHeight
-    const y = Math.min(
-      Math.max(area.y + 4, Math.round(bodyCenterY - targetH / 2)),
-      area.y + area.height - targetH - 4,
-    )
 
     const w = ensureMenuWindow()
     try {
       w.setBackgroundColor('#00000000')
     } catch {}
-    const winW = MENU_WIDTH + CARD_SHADOW_PAD * 2
-    const winH = targetH + CARD_SHADOW_PAD * 2
-    w.setBounds({ x: Math.round(x) - CARD_SHADOW_PAD, y: y - CARD_SHADOW_PAD, width: winW, height: winH })
-    lastMenuData = hubData
+    const placedMenu = applyMenuZoomAndBounds(true)
+    const uState = updater.getState()
+    lastMenuData = {
+      ...hubData,
+      updateAvailable: uState.status === 'available' ? uState.latestVersion : null,
+    }
     w.webContents.send('menu:data', lastMenuData)
     w.show()
     w.focus()
     hideAgentBubbleWindow()
     setTimeout(() => {
       if (w.isDestroyed()) return
+      const mz = menuZoomForPetScale(currentScale)
+      const scaledPad = Math.round(CARD_SHADOW_PAD * mz)
+      const expectW = Math.round(MENU_WIDTH * mz) + scaledPad * 2
+      const expectH = Math.round(currentMenuHeight * mz) + scaledPad * 2
       const b = w.getBounds()
-      const expectW = MENU_WIDTH + CARD_SHADOW_PAD * 2
-      const expectH = currentMenuHeight + CARD_SHADOW_PAD * 2
       if (b.width !== expectW || b.height !== expectH) {
         log(`菜单窗尺寸漂移 ${b.width}×${b.height} → 纠正回 ${expectW}×${expectH}`)
         w.setBounds({ x: b.x, y: b.y, width: expectW, height: expectH })
       }
     }, 150)
     log(
-      `状态面板：桌宠(${pet.x},${pet.y} ${pet.width}×${pet.height}) → 面板(${Math.round(x)},${y})；` +
+      `状态面板：桌宠(${pet.x},${pet.y} ${pet.width}×${pet.height}) → 面板(${placedMenu?.x ?? 0},${placedMenu?.y ?? 0} zoom=${placedMenu?.mz ?? 1})；` +
         `会话 ${sessions.length} 个，待审批 ${urgent.length} 个；` +
         `身体竖直范围 ${band === null ? '未知（退回窗口中心）' : `${Math.round(band.top)}..${Math.round(band.bottom)}，中心 ${Math.round(band.centerY)}`}`,
     )
@@ -2233,6 +2361,13 @@ app.whenReady().then(async () => {
     agentBubbleWin.setAlwaysOnTop(true, 'screen-saver')
     agentBubbleWin.setMenuBarVisibility?.(false)
     agentBubbleWin.setIgnoreMouseEvents(true)
+    agentBubbleWin.webContents.on('did-finish-load', () => {
+      if (agentBubbleWin && !agentBubbleWin.isDestroyed()) {
+        try {
+          agentBubbleWin.webContents.setZoomFactor(bubbleZoomForPetScale(currentScale))
+        } catch {}
+      }
+    })
     agentBubbleWin.loadFile(join(here, 'renderer', 'agent-bubble.html'))
     agentBubbleWin.on('closed', () => {
       agentBubbleWin = null
@@ -2283,24 +2418,41 @@ app.whenReady().then(async () => {
     const bodyCenterY =
       band === null ? pet.y + Math.round(pet.height * 0.28) : pet.y + Math.round(band.top + (band.bottom - band.top) * 0.24)
 
+    const bz = bubbleZoomForPetScale(currentScale)
+    const scaledW = Math.round(currentAgentBubbleWidth * bz)
+    const scaledH = Math.round(currentAgentBubbleHeight * bz)
+    const scaledPad = Math.round(CARD_SHADOW_PAD * bz)
+    const scaledGap = Math.max(4, Math.round(10 * bz))
+
     const placed = placeSideBubble(
       area,
       anchorBounds,
-      { width: currentAgentBubbleWidth, height: currentAgentBubbleHeight },
-      { gap: 10, bodyCenterY, preferredSide: settings.behavior.agentBubbleSide },
+      { width: scaledW, height: scaledH },
+      { gap: scaledGap, bodyCenterY, preferredSide: settings.behavior.agentBubbleSide },
     )
     const prevSide = lastAgentBubbleSide
     lastAgentBubbleSide = placed.side
 
     if (agentBubbleWin !== null && !agentBubbleWin.isDestroyed()) {
-      const winW = currentAgentBubbleWidth + CARD_SHADOW_PAD * 2
-      const winH = currentAgentBubbleHeight + CARD_SHADOW_PAD * 2
+      try {
+        agentBubbleWin.webContents.setZoomFactor(bz)
+      } catch {}
+      const winW = scaledW + scaledPad * 2
+      const winH = scaledH + scaledPad * 2
+      const prevB = agentBubbleWin.getBounds()
+      const sizeChanged = prevB.width !== winW || prevB.height !== winH
+      if (sizeChanged && !agentBubbleWin.isResizable()) {
+        agentBubbleWin.setResizable(true)
+      }
       agentBubbleWin.setBounds({
-        x: placed.x - CARD_SHADOW_PAD,
-        y: placed.y - CARD_SHADOW_PAD,
+        x: placed.x - scaledPad,
+        y: placed.y - scaledPad,
         width: winW,
         height: winH,
       })
+      if (sizeChanged && !agentBubbleWin.isDestroyed()) {
+        agentBubbleWin.setResizable(false)
+      }
       if (prevSide !== placed.side && lastAgentBubblePayload !== null && !agentBubbleWin.webContents.isLoading()) {
         lastAgentBubblePayload = { ...lastAgentBubblePayload, side: placed.side }
         agentBubbleWin.webContents.send('agent-bubble:data', lastAgentBubblePayload)
@@ -2314,10 +2466,6 @@ app.whenReady().then(async () => {
       hideAgentBubbleWindow()
       return
     }
-    if (dndMode || settings.behavior.agentBubble === false) {
-      hideAgentBubbleWindow()
-      return
-    }
     // 右键菜单或审批小窗开着时暂时收起侧边气泡，避免同侧浮窗互相重叠
     const menuOpen = menuWin !== null && !menuWin.isDestroyed() && menuWin.isVisible()
     const approvalOpen = approvalWin !== null && !approvalWin.isDestroyed() && approvalWin.isVisible()
@@ -2326,18 +2474,22 @@ app.whenReady().then(async () => {
       return
     }
 
-    const rawView = buildWorkingAgentsView(lastMenuData)
-    if (!rawView.visible) {
-      lastAgentBubblePayload = { view: rawView, side: lastAgentBubbleSide, opacity: settings.appearance.opacity }
+    const allowAgents = settings.behavior.agentBubble !== false
+    const allowTalk = settings.behavior.bubble !== false
+    const rawView = allowAgents
+      ? buildWorkingAgentsView(lastMenuData)
+      : { visible: false, totalCount: 0, agents: [], overflowCount: 0 }
+    const talk = allowTalk && activeBubbleTalk ? activeBubbleTalk : null
+
+    if (!rawView.visible && !talk) {
+      lastAgentBubblePayload = { view: rawView, talk: null, side: lastAgentBubbleSide, opacity: settings.appearance.opacity }
       hideAgentBubbleWindow()
       return
     }
 
-    let needRefresh = false
     const enrichedAgents = rawView.agents.map((a) => {
       const cached = agentIconResolver.getCached(a.source)
       if (cached === undefined) {
-        needRefresh = true
         agentIconResolver
           .resolve(a.source)
           .then((url) => {
@@ -2351,7 +2503,7 @@ app.whenReady().then(async () => {
 
     const w = ensureAgentBubbleWindow()
     const side = positionAgentBubbleWindow()
-    lastAgentBubblePayload = { view, side, opacity: settings.appearance.opacity }
+    lastAgentBubblePayload = { view, talk, side, opacity: settings.appearance.opacity }
     try {
       w.setBackgroundColor('#00000000')
     } catch {}
@@ -2360,9 +2512,6 @@ app.whenReady().then(async () => {
     }
     if (!w.isVisible()) {
       w.showInactive()
-    }
-    if (needRefresh) {
-      // 首次异步提取图标完成后，上面 then 回调会自动补发一次刷新成原版应用图标
     }
   }
 
@@ -2397,6 +2546,19 @@ app.whenReady().then(async () => {
     currentAgentBubbleWidth = nextW
     currentAgentBubbleHeight = nextH
     positionAgentBubbleWindow()
+  })
+
+  // 渲染端发来的台词气泡事件直接合流到一体化侧边气泡（方案一：永不叠两块）
+  ipcMain.on('pet:text-bubble-show', (_event, payload) => {
+    const text = typeof payload?.text === 'string' ? payload.text.trim() : ''
+    activeBubbleTalk = text === '' ? null : { text, quill: payload?.quill === true }
+    syncAgentBubble()
+  })
+
+  ipcMain.on('pet:text-bubble-hide', () => {
+    if (activeBubbleTalk === null) return
+    activeBubbleTalk = null
+    syncAgentBubble()
   })
 
   // ── 审批小窗（第三个窗口）─────────────────────────────────────────
@@ -2520,6 +2682,13 @@ app.whenReady().then(async () => {
     })
     menuWin.setAlwaysOnTop(true, 'screen-saver')
     menuWin.setMenuBarVisibility?.(false)
+    menuWin.webContents.on('did-finish-load', () => {
+      if (menuWin && !menuWin.isDestroyed()) {
+        try {
+          menuWin.webContents.setZoomFactor(menuZoomForPetScale(currentScale))
+        } catch {}
+      }
+    })
     menuWin.loadFile(join(here, 'renderer', 'menu.html'))
     // 失焦即收起（已移除输入框，不再需要防丢字拦截）
     menuWin.on('blur', () => {
@@ -2639,6 +2808,12 @@ app.whenReady().then(async () => {
     // 本地观测器可能早于窗口启动，甚至没有 DSH 快照。补发此刻的多源状态。
     const current = petHub?.getRendererFrame(lastSnapshot) ?? lastSnapshot
     if (current !== undefined) win.webContents.send('pet:frame', current)
+    if (current?.state === 'running') {
+      const running = petHub?.getMenuData?.().sessions?.find((s) => s.source !== 'dsh' && s.state === 'running')
+      if (running) {
+        win.webContents.send('pet:frame', { type: 'activity', text: running.activity || '工作中…' })
+      }
+    }
     log(`渲染端就绪，补发 lastLink=${JSON.stringify(lastLink)} snapshot=${lastSnapshot !== undefined}`)
   })
   ipcMain.on('pet:quit', () => app.quit())

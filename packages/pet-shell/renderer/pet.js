@@ -499,16 +499,23 @@ function setBubbleRows(text, { quill = false } = {}) {
 
 function showBubble(text, options = {}) {
   if (typeof text !== 'string' || text.trim() === '') return
-  // 行为开关：气泡提示关掉后不弹（设置窗「行为 · 气泡提示」）
+  // 行为开关：气泡提示关掉后不弹（设置窗「气泡与互动 · 侧边台词气泡」）
   if (behavior.bubble === false) {
     api.log(`[气泡] 已关闭 → 不显示：「${text.slice(0, 30)}」`)
     return
   }
-  setBubbleRows(text, options)
-  bubble.hidden = false
+  if (typeof api.showTextBubble === 'function') {
+    // 优先走主进程侧边独立小窗（不遮头顶、随桌宠缩放、自动避让 Agent 琉璃水泡）
+    bubble.hidden = true
+    api.showTextBubble({ text, quill: options.quill === true })
+  } else {
+    setBubbleRows(text, options)
+    bubble.hidden = false
+  }
   clearTimeout(bubbleTimer)
   bubbleTimer = setTimeout(() => {
     bubble.hidden = true
+    api.hideTextBubble?.()
   }, 6000)
   api.log(`[气泡] 显示：${text.slice(0, 30)}`)
 }
@@ -853,6 +860,15 @@ async function startLive2D() {
       live2d?.setMirror?.(value === true)
     } catch (error) {
       api.log(`镜像失败：${error.message}`)
+    }
+  })
+
+  // 视线追踪（眼神 + 轻微转头）：主进程轮询全屏光标后推归一化目标过来
+  api.onGaze?.((value) => {
+    try {
+      live2d?.setGaze?.(value)
+    } catch {
+      // 视线追踪是纯增强，不影响主渲染
     }
   })
 

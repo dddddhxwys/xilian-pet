@@ -14,7 +14,7 @@
 import http from 'node:http'
 import { EventEmitter } from 'node:events'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync, appendFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync, appendFileSync } from 'node:fs'
 import os from 'node:os'
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -2390,7 +2390,11 @@ check('插件在线小点已从桌宠挪进操作面板 【用户："整合到�
 
   // ③ 首次打开就要显示正确状态，不能等下一次连接变化
   const mainJs = read('main.js')
-  assert.ok(/link: lastLink,/.test(mainJs), 'menu:data 里要带 link（否则首开永远显示"未连接"）')
+  const hub = createPetHub()
+  const link = { connected: true, url: 'http://127.0.0.1:12345/xilian-pet/events' }
+  hub.setSourceStatus('dsh', { online: true, link })
+  hub.syncDshSnapshot({ state: 'idle', sessions: [] })
+  assert.deepEqual(hub.getMenuData().link, link, '首次打开菜单时，快照必须保留最新连接状态')
   assert.ok(/function pushMenuLink/.test(mainJs), '连接状态变化时要推给面板')
 })
 
@@ -4170,7 +4174,7 @@ console.log('\n[14] 设置：默认值 / 夹紧 / 非法值回退（纯函数，
 check('默认设置：三组字段齐全，范围常量符合用户确认值', () => {
   const d = defaultSettings()
   assert.equal(d.version, SETTINGS_VERSION)
-  assert.deepEqual(Object.keys(d.appearance), ['scale', 'opacity', 'mirror', 'autoFace'])
+  assert.deepEqual(Object.keys(d.appearance), ['scale', 'opacity', 'mirror', 'autoFace', 'gazeFollow'])
   assert.deepEqual(Object.keys(d.behavior), [
     'clickInteraction',
     'bubble',
@@ -5355,6 +5359,34 @@ check('menu-model v2：多 Agent 筛选与 DeepSeek 上下文条按需隐身', (
   assert.equal(normalizedReconnecting.sources[0].status, 'offline')
   assert.equal(normalizedReconnecting.globalPill.text, '全部空闲')
   assert.equal(normalizedReconnecting.generalFooter, '1 个 Agent 在线观测中')
+
+  // 设置停用某个来源后：sources 列表不展示它；全部停用（sources: []）也不回退冒出 DSH；选中已停用来源自动回退全部
+  const emptySourcesView = buildMenuView(
+    { sources: [], sessions: [], urgent: [], collabs: [], link: { connected: false } },
+    { selectedSource: 'dsh' },
+    now,
+  )
+  assert.deepEqual(emptySourcesView.sources, [], '全部来源停用时不应回退冒出默认 DSH')
+  assert.equal(emptySourcesView.showDeepSeekContext, false)
+
+  const hub = createPetHub({ now: () => now })
+  hub.ingestEvent({ source: 'codex', sessionId: 'c1', title: 'Codex · demo', state: 'running', timestamp: now })
+  hub.ingestEvent({ source: 'agy', sessionId: 'a1', title: 'AGY · task', state: 'running', timestamp: now })
+  assert.deepEqual(hub.getMenuData().sources.map((s) => s.id), ['dsh', 'agy', 'codex'])
+
+  hub.setSourceEnabled('codex', false)
+  assert.deepEqual(hub.getMenuData().sources.map((s) => s.id), ['dsh', 'agy'], '停用的来源必须从右键菜单来源栏移除')
+  assert.equal(hub.getMenuData().sessions.some((s) => s.source === 'codex'), false, '停用后残留会话须一并清理')
+  hub.ingestEvent({ source: 'codex', sessionId: 'c2', title: 'Codex · ignored', state: 'running', timestamp: now })
+  assert.equal(hub.getMenuData().sessions.some((s) => s.source === 'codex'), false, '停用后新上报事件也须被忽略')
+
+  // 若先前筛选了被停用的来源，视图必须自动回退为「全部」以免卡死在空页
+  const fallbackView = buildMenuView(hub.getMenuData(), { selectedSource: 'codex' }, now)
+  assert.equal(fallbackView.activeSessions.length, 1)
+  assert.equal(fallbackView.activeSessions[0].source, 'agy')
+
+  hub.setSourceEnabled('codex', true)
+  assert.deepEqual(hub.getMenuData().sources.map((s) => s.id), ['dsh', 'agy', 'codex'], '重新启用后恢复显示')
 })
 
 check('computeCardHeight：窗口被压到 156px 后内容溢出必须算出真实高度（回归实机高度锁死）', () => {
@@ -5488,14 +5520,14 @@ check('快捷方式：安装器真的会建它，发行包必需清单四项齐�
 // ─────────────────────────────────────────────────────────────
 console.log('\n[24] 工作时气泡：6 句轮换 + 羽毛笔（内容来自用户 2026-11-08 给的 文本.txt）')
 
-check('气泡文案：6 句逐行照抄，轮换不重复、第 7 次回到第一句', () => {
-  // 用户原文件（Desktop\文本.txt，UTF-8，157 B）逐行照抄，一字未改 —— 改文案先改这里
+check('气泡文案：7 句完整轮换不重复、第 8 次回到第一句', () => {
   assert.deepEqual(BUBBLE_LINES, [
     '少女思考中...',
-    '正在调用工具...',
+    '正在把 Bug 伪装成新特性...',
     '迷迷迷...迷迷！',
     '正在你的电脑中下载崩坏星穹铁道...',
     '正在构思新故事...',
+    '正在帮你假装很忙...',
     '正在落笔...',
   ])
   const seen = []
@@ -5506,8 +5538,8 @@ check('气泡文案：6 句逐行照抄，轮换不重复、第 7 次回到第�
     index = step.index
     seen.push(step.text)
   }
-  assert.deepEqual(seen, BUBBLE_LINES, '轮换一轮应恰好覆盖全部 6 句且不重复')
-  assert.equal(nextBubbleLine(index).index, 0, '第 7 次要回到第一句（循环）')
+  assert.deepEqual(seen, BUBBLE_LINES, '轮换一轮应恰好覆盖全部 7 句且不重复')
+  assert.equal(nextBubbleLine(index).index, 0, '第 8 次要回到第一句（循环）')
   assert.equal(nextBubbleLine(-1).index, 0, '第一句从 -1 开始')
   assert.equal(nextBubbleLine(NaN).index, 0, '非法下标当第一句处理')
 })
@@ -9382,6 +9414,112 @@ check('Antigravity 适配器：解析真实 transcript 行与增量文件追加�
   }
 })
 
+check('Antigravity 适配器：旧 mtime + 超过 6 个对话 + >64KB 大尾行 + 5 分钟长思考与半行中文回归', () => {
+  const minute = 60_000
+  let clock = Date.parse('2026-12-26T17:24:00Z')
+  const now = () => clock
+  const tmpBrain = join(os.tmpdir(), `xilian-agy-reg-${Date.now()}`)
+  const makeConv = (id) => {
+    const dir = join(tmpBrain, id, '.system_generated', 'logs')
+    mkdirSync(dir, { recursive: true })
+    return join(dir, 'transcript.jsonl')
+  }
+  try {
+    // 1) 构造 6 个更新的无关对话，确保第 7 个旧 mtime 的活跃对话不会被挤掉
+    for (let i = 0; i < 6; i++) {
+      writeFileSync(makeConv(`newer-${i}`), JSON.stringify({ type: 'UNKNOWN' }) + '\n', 'utf8')
+    }
+    // 2) 目标对话：最后一行是 >70KB 的大工具输出，且 created_at 在 2 分钟前（>90s 但 <5min），mtime 停在 22 分钟前
+    const target = makeConv('active-agy')
+    const userLine = JSON.stringify({
+      type: 'USER_INPUT',
+      created_at: new Date(clock - 130_000).toISOString(),
+      content: '<USER_REQUEST>\n长任务排查\n</USER_REQUEST>',
+    }) + '\n'
+    const bigGenericLine = JSON.stringify({
+      type: 'GENERIC',
+      status: 'DONE',
+      created_at: new Date(clock - 120_000).toISOString(),
+      content: 'x'.repeat(72 * 1024),
+    }) + '\n'
+    writeFileSync(target, userLine + bigGenericLine, 'utf8')
+    utimesSync(target, clock / 1000, (clock - 22 * minute) / 1000)
+
+    const hub = createPetHub({ now, agyRunningMs: 5 * minute })
+    const watcher = createAgyWatcher({
+      brainDir: tmpBrain,
+      now,
+      onStatus: (patch) => hub.setSourceStatus('agy', patch),
+      onEvent: (ev) => hub.ingestEvent(ev),
+    })
+
+    // 冷启动：必须穿透 64KB 尾行、穿透旧 mtime、且 120s 不被 90s 超时杀掉
+    watcher.tick()
+    hub.sweepStale()
+    assert.equal(hub.getGlobalState(), 'running', '冷启动遇到旧 mtime + >64KB 尾行 + 120s 静默仍须识别为 running')
+    const agySession = hub.getMenuData().sessions.find((s) => s.source === 'agy' && s.sessionId === 'active-agy')
+    assert.equal(agySession?.title, '长任务排查')
+
+    // 3) 无 tool_calls 但带 thinking 的 PLANNER_RESPONSE 仍续期 running
+    clock += 100_000
+    appendFileSync(
+      target,
+      JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        status: 'IN_PROGRESS',
+        created_at: new Date(clock).toISOString(),
+        thinking: '分析中',
+      }) + '\n',
+      'utf8',
+    )
+    utimesSync(target, clock / 1000, (clock - 22 * minute) / 1000)
+    watcher.tick()
+    hub.sweepStale()
+    assert.equal(hub.getGlobalState(), 'running')
+
+    // 4) 末行在多字节中文中间截断，续写完整后切到 done 且不丢行
+    const doneBuf = Buffer.from(
+      JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        created_at: new Date(clock + 2_000).toISOString(),
+        content: '已经全部修好了',
+      }) + '\n',
+      'utf8',
+    )
+    const cut = doneBuf.indexOf('已') + 1
+    appendFileSync(target, doneBuf.subarray(0, cut))
+    utimesSync(target, clock / 1000, (clock - 22 * minute) / 1000)
+    clock += 2_000
+    watcher.tick()
+    assert.equal(hub.getGlobalState(), 'running', '半行尚未写完时不能误切状态')
+
+    appendFileSync(target, doneBuf.subarray(cut))
+    utimesSync(target, clock / 1000, (clock - 22 * minute) / 1000)
+    watcher.tick()
+    assert.equal(hub.getGlobalState(), 'done', '补齐半行后必须正确消费并切到 done')
+
+    // 5) 超过 5 分钟无新事件仍能自动过期（不永久卡死）
+    clock += 10_000
+    appendFileSync(
+      target,
+      JSON.stringify({
+        type: 'USER_INPUT',
+        created_at: new Date(clock).toISOString(),
+        content: '<USER_REQUEST>\n新一轮\n</USER_REQUEST>',
+      }) + '\n',
+      'utf8',
+    )
+    watcher.tick()
+    assert.equal(hub.getGlobalState(), 'running')
+    clock += 5 * minute + 1_000
+    hub.sweepStale()
+    assert.equal(hub.getGlobalState(), 'idle', '超过 5 分钟无新事件须过期回落 idle')
+  } finally {
+    rmSync(tmpBrain, { recursive: true, force: true })
+  }
+})
+
 // ─────────────────────────────────────────────────────────────
 console.log('\n[33] 发行方案 B1（本地实验排除 + 独立主题包 + 安装脚本卫生）')
 const releaseRepoRoot = fileURLToPath(new URL('..', import.meta.url))
@@ -9661,7 +9799,104 @@ check('侧边气泡端到端：Pet Hub 接收多源运行事件自动驱动视�
   }
 })
 
-await check('应用图标解析：自动发现本机 DSH / AGY / Codex 路径，提取并缓存原版应用图标，缺失时回退 null', async () => {
+await checkAsync('DSH 侧边气泡：真实插件经 SSE 自动更新 0→1→2→1→0，全程不打开菜单', async () => {
+  const m = createMockCtx()
+  const teardown = apply(m.ctx, { pathPrefix: '/xilian-pet', minHoldMs: 0 })
+  const srv = http.createServer((req, res) => m.routes.get(req.url).handler(req, res))
+  const url = 'http://127.0.0.1:' + await listenOnce(srv) + '/xilian-pet'
+  let view
+  let connected = false
+  const hub = createPetHub({
+    loadDshSnapshot: async () => (await fetch(url + '/state')).json(),
+    onMenuChange: data => { view = agentBubbleModelMod.buildWorkingAgentsView(data) },
+  })
+  const link = createSseLink({
+    url: url + '/events',
+    onFrame(frame) {
+      hub.syncDshFrame(frame)
+      if (frame.type === 'snapshot') connected = true
+    },
+  })
+  const count = () => view?.agents.find(a => a.iconKey === 'dsh')?.count ?? 0
+  try {
+    await waitFor(() => connected)
+    assert.equal(count(), 0)
+    hub.ingestEvent({ source: 'codex', sessionId: 'other', state: 'running' })
+    for (const [id, status, expected] of [['a', 'running', 1], ['b', 'running', 2], ['b', 'idle', 1], ['a', 'idle', 0]]) {
+      for (const fn of m.listeners.get('agent/status')) fn({ agent: { session: { id } }, status })
+      await waitFor(() => count() === expected, 1200)
+      assert.equal(hub.getMenuData().sources.find(s => s.id === 'dsh').activeCount, expected)
+      assert.ok(view.agents.some(a => a.iconKey === 'codex'), 'DSH 更新不能覆盖 Codex')
+    }
+    hub.ingestEvent({ source: 'codex', sessionId: 'other', state: 'idle' })
+    assert.equal(view.visible, false)
+  } finally {
+    link.close()
+    teardown()
+    srv.close()
+  }
+})
+
+await checkAsync('DSH 侧边气泡：合并密集帧，慢响应不得覆盖结束或重连快照', async () => {
+  const requests = []
+  const counts = []
+  const hub = createPetHub({
+    loadDshSnapshot: () => new Promise(resolve => requests.push(resolve)),
+    onMenuChange: data => counts.push(agentBubbleModelMod.buildWorkingAgentsView(data).totalCount),
+  })
+  const state = value => hub.syncDshFrame({ type: 'state', state: value, primarySessionId: 's' })
+  const active = { state: 'running', sessions: [{ sessionId: 's', state: 'running' }] }
+  const empty = { state: 'idle', sessions: [] }
+  const flush = () => new Promise(resolve => setImmediate(resolve))
+  hub.syncDshFrame({ type: 'snapshot', ...empty })
+  for (let i = 0; i < 10; i++) state('running')
+  await flush()
+  assert.equal(requests.length, 1)
+  state('idle')
+  await flush()
+  assert.equal(requests.length, 1, '已有请求时只标记待刷新')
+  requests[0](active)
+  await flush()
+  assert.equal(requests.length, 2)
+  assert.ok(!counts.includes(1), '过时的 running 不能闪现')
+  requests[1](empty)
+  await flush()
+  state('running')
+  await flush()
+  hub.syncDshFrame({ type: 'snapshot', ...active })
+  requests[2](empty)
+  await flush()
+  assert.equal(counts.at(-1), 1)
+  assert.equal(hub.getGlobalState(), 'running')
+})
+
+await checkAsync('DSH 侧边气泡：读取失败保留上次列表，下次状态帧自动恢复，断线后不回写旧结果', async () => {
+  let read = async () => { throw new Error('timeout') }
+  let count = 0
+  const hub = createPetHub({
+    loadDshSnapshot: () => read(),
+    onMenuChange: data => { count = agentBubbleModelMod.buildWorkingAgentsView(data).totalCount },
+  })
+  const active = { state: 'running', sessions: [{ sessionId: 's', state: 'running' }] }
+  hub.syncDshFrame({ type: 'snapshot', ...active })
+  await hub.refreshDshSnapshot()
+  assert.equal(count, 1)
+  read = async () => ({ state: 'idle', sessions: [] })
+  hub.syncDshFrame({ type: 'state', state: 'idle' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(count, 0)
+  let finish
+  read = () => new Promise(resolve => { finish = resolve })
+  const pending = hub.refreshDshSnapshot()
+  await new Promise(resolve => setImmediate(resolve))
+  hub.setSourceStatus('dsh', { online: false, link: { connected: false } })
+  finish(active)
+  await pending
+  assert.equal(count, 0)
+  assert.equal(hub.getGlobalState(), 'idle')
+})
+
+await checkAsync('应用图标解析：自动发现本机 DSH / AGY / Codex 路径，提取并缓存原版应用图标，缺失时回退 null', async () => {
   const { findAgentExeCandidates, createAgentIconResolver } = agentIconsMod34
   const fakeEnv = { LOCALAPPDATA: 'C:\\Users\\demo\\AppData\\Local', ProgramFiles: 'C:\\Program Files' }
   const fakeReaddir = (dir) => (dir.endsWith('WindowsApps') ? ['OpenAI.Codex_abc123', 'Other.App'] : [])
@@ -9725,6 +9960,48 @@ await check('应用图标解析：自动发现本机 DSH / AGY / Codex 路径，
   assert.equal(await msixResolver.resolve('codex'), 'data:image/png;base64,FAKE_CODEX_ICON')
 })
 
+await checkAsync('Codex 商店版：别名能返回非空通用图标时，仍优先取浅色背景用的包内原图，缺图再取真实程序', async () => {
+  const local = 'C:\\Users\\测试\\AppData\\Local'
+  const alias = local + '\\Microsoft\\WindowsApps\\OpenAI.Codex_demo\\chatgpt-desktop.exe'
+  const root = 'D:\\WindowsApps\\OpenAI.Codex_26.9.0.0_x64__demo'
+  const target = root + '\\app\\ChatGPT.exe'
+  const asset = root + '\\assets\\Square44x44Logo.targetsize-96_altform-lightunplated.png'
+  const png = readFileSync(new URL('../packages/pet-shell/tray.png', import.meta.url))
+  const seen = []
+  const options = {
+    env: { LOCALAPPDATA: local },
+    readdirSync: () => ['OpenAI.Codex_demo'],
+    existsSync: file => file === target || file === asset,
+    lstatSync(file) {
+      if (file === alias) return { isFile: () => false }
+      throw new Error('ENOENT')
+    },
+    readlinkSync(file) {
+      if (file === alias) return target
+      throw new Error('EINVAL')
+    },
+    readFileSync(file) {
+      if (file === asset) return png
+      throw new Error('ENOENT')
+    },
+    async getFileIcon(file) {
+      seen.push(file)
+      return { isEmpty: () => false, toDataURL: () => 'data:image/png;base64,' + (file === target ? 'APP' : 'GENERIC') }
+    },
+  }
+  const resolver = agentIconsMod34.createAgentIconResolver(options)
+  const expected = 'data:image/png;base64,' + png.toString('base64')
+  assert.equal(await resolver.resolve('codex'), expected)
+  assert.equal(resolver.getCached('Codex'), expected)
+  assert.deepEqual(seen, [])
+  const noAsset = agentIconsMod34.createAgentIconResolver({
+    ...options,
+    readFileSync: () => { throw new Error('EACCES') },
+  })
+  assert.equal(await noAsset.resolve('codex'), 'data:image/png;base64,APP')
+  assert.deepEqual(seen, [target])
+})
+
 check('设置新字段：agentBubble / agentBubbleSide / sources 规范化与非法值回退', () => {
   const s = normalizeSettings({
     behavior: { agentBubble: false, agentBubbleSide: 'left' },
@@ -9775,6 +10052,484 @@ await check('侧边思考气泡：按角色实体水平范围贴近本体，且�
   assert.ok(/ab-trail-lg/.test(abHtml) && /ab-trail-sm/.test(abHtml), 'agent-bubble.html 必须有两颗思考小圆泡泡')
   assert.ok(/\.ab-bubble\[data-side="right"\] \.ab-trail-sm/.test(abCss) && /\.ab-bubble\[data-side="left"\] \.ab-trail-sm/.test(abCss),
     'agent-bubble.css 必须区分左右两侧的思考小圆泡泡指向')
+})
+
+check('缩放联动：侧边气泡与右键菜单随桌宠大小平滑缩放且有合理上下界', () => {
+  const { bubbleZoomForPetScale, menuZoomForPetScale, textBubbleZoomForPetScale } = placementMod34
+  // 侧边气泡：1:1 紧跟桌宠大小（夹在 0.65–1.5）
+  assert.equal(bubbleZoomForPetScale(1), 1)
+  assert.equal(bubbleZoomForPetScale(0.7), 0.7)
+  assert.equal(bubbleZoomForPetScale(1.4), 1.4)
+  assert.equal(bubbleZoomForPetScale(0.5), 0.65, '极小时不应缩过 0.65')
+  assert.equal(bubbleZoomForPetScale(2.0), 1.5, '极大时不应超过 1.5')
+  assert.equal(bubbleZoomForPetScale(NaN), 1, '非法输入回退 1')
+
+  // 右键菜单：温和阻尼（0.82–1.25），单调递增且保住可读性
+  assert.equal(menuZoomForPetScale(1), 1)
+  assert.ok(menuZoomForPetScale(0.7) < 1 && menuZoomForPetScale(0.7) >= 0.82)
+  assert.ok(menuZoomForPetScale(1.4) > 1 && menuZoomForPetScale(1.4) <= 1.25)
+  assert.equal(menuZoomForPetScale(0.6), 0.82)
+  assert.equal(menuZoomForPetScale(1.6), 1.25)
+  assert.equal(menuZoomForPetScale(0), 1, '非正输入回退 1')
+
+  // 侧边台词文字气泡：0.72–1.4 平滑跟随桌宠缩放
+  assert.equal(textBubbleZoomForPetScale(1), 1)
+  assert.equal(textBubbleZoomForPetScale(0.6), 0.72)
+  assert.equal(textBubbleZoomForPetScale(1.6), 1.4)
+  assert.ok(textBubbleZoomForPetScale(0.7) < 1 && textBubbleZoomForPetScale(0.7) > 0.72)
+  assert.equal(textBubbleZoomForPetScale(-1), 1, '非正输入回退 1')
+
+  const mainSrc = readFileSync(new URL('../packages/pet-shell/main.js', import.meta.url), 'utf8')
+  assert.ok(mainSrc.includes('bubbleZoomForPetScale(currentScale)'), 'main.js 必须用 bubbleZoomForPetScale 同步一体化侧边气泡缩放')
+  assert.ok(mainSrc.includes('menuZoomForPetScale(currentScale)'), 'main.js 必须用 menuZoomForPetScale 同步菜单缩放')
+  assert.ok(mainSrc.includes('agentBubbleWin.webContents.setZoomFactor('), '一体化侧边气泡窗口必须调用 setZoomFactor')
+  assert.ok(mainSrc.includes('menuWin.webContents.setZoomFactor('), '菜单窗口必须调用 setZoomFactor')
+  assert.ok(mainSrc.includes("ipcMain.on('pet:text-bubble-show'"), '台词气泡事件必须合流到主进程一体化气泡')
+  assert.ok(mainSrc.includes('activeBubbleTalk'), 'main.js 必须通过 activeBubbleTalk 合并图标与台词')
+  assert.equal(mainSrc.includes('textBubbleWin'), false, '方案一定稿后不应再维护冗余的第五窗口 textBubbleWin')
+
+  const abHtml = readFileSync(new URL('../packages/pet-shell/renderer/agent-bubble.html', import.meta.url), 'utf8')
+  const abCss = readFileSync(new URL('../packages/pet-shell/renderer/agent-bubble.css', import.meta.url), 'utf8')
+  assert.ok(abHtml.includes('id="abDivider"') && abHtml.includes('id="abTalk"'), '一体化气泡必须含分隔线与舒展台词区')
+  assert.ok(/\.ab-mini-quill/.test(abCss), '一体化气泡必须含 15px 迷你灵动羽毛笔样式')
+  assert.ok(/\.ab-bubble\s*\{[^}]*position:\s*fixed/s.test(abCss) && /\.ab-talk-text\s*\{[^}]*white-space:\s*nowrap/s.test(abCss),
+    '一体化气泡必须脱离窄窗口宽度约束且台词不折行（防止从紧凑态舒展时被挤成竖排麻将）')
+})
+
+// ── [36] 视线追踪（眼神 + 轻微转头）────────────────────────────────────
+console.log('\n[36] 视线追踪（眼神 + 轻微转头）')
+
+const gazeMathMod35 = await import('../packages/pet-shell/renderer/gaze-math.js')
+
+check('视线数学：光标方向映射、Y 轴反转、水平镜像同步取反与非法输入兜底', () => {
+  const { computeGazeTarget } = gazeMathMod35
+  // 正对脸部中心 → (0, 0)
+  assert.deepEqual(computeGazeTarget({ cursorX: 500, cursorY: 300, anchorX: 500, anchorY: 300 }), { x: 0, y: 0 })
+
+  // 右上方光标 → x > 0, y > 0（屏幕 y 更小 = Live2D 抬头向上看为正）
+  const upRight = computeGazeTarget({ cursorX: 900, cursorY: 100, anchorX: 500, anchorY: 300 })
+  assert.ok(upRight.x > 0.5 && upRight.x <= 1, `右侧光标应产生正向 x，实际 ${upRight.x}`)
+  assert.ok(upRight.y > 0.4 && upRight.y <= 1, `上方光标应产生正向 y，实际 ${upRight.y}`)
+
+  // 水平镜像时，同一右侧光标的局部 x 必须取反，y 保持不变
+  const mirrored = computeGazeTarget({ cursorX: 900, cursorY: 100, anchorX: 500, anchorY: 300, mirrored: true })
+  assert.equal(mirrored.x, -upRight.x, '镜像时水平视线必须取反，避免往反方向看')
+  assert.equal(mirrored.y, upRight.y, '镜像不应影响垂直视线')
+
+  // 非法输入安全回退 (0, 0)
+  assert.deepEqual(computeGazeTarget({ cursorX: NaN, cursorY: 100, anchorX: 0, anchorY: 0 }), { x: 0, y: 0 })
+})
+
+check('视线平滑与参数增量：指数阻尼收敛、眼神为主 + 轻微转头叠加与接线齐备', () => {
+  const { stepGaze, gazeParamDeltas } = gazeMathMod35
+  let cur = { x: 0, y: 0 }
+  const target = { x: 0.8, y: -0.6 }
+  const after1 = stepGaze(cur, target, 16)
+  assert.ok(after1.x > 0 && after1.x < target.x, '单帧应平滑靠近而不是瞬移')
+  for (let i = 0; i < 60; i += 1) cur = stepGaze(cur, target, 16)
+  assert.equal(cur.x, target.x, '持续推进后应精确吸附收敛到目标 x')
+  assert.equal(cur.y, target.y, '持续推进后应精确吸附收敛到目标 y')
+
+  const deltas = gazeParamDeltas({ x: 1, y: 1 })
+  assert.ok(deltas.ParamEyeBallX > 0.7 && deltas.ParamEyeBallX <= 1, '眼珠 X 应为主追踪')
+  assert.ok(deltas.ParamAngleX > 5 && deltas.ParamAngleX <= 18, '头部 X 应为轻微跟随')
+  assert.ok(deltas.ParamAngleY > 4 && deltas.ParamAngleY <= 15, '头部 Y 应为轻微仰俯')
+
+  // 设置规范化 + 主进程/渲染端/发行清单接线
+  assert.equal(normalizeSettings({}).appearance.gazeFollow, true)
+  assert.equal(normalizeSettings({ appearance: { gazeFollow: false } }).appearance.gazeFollow, false)
+  assert.equal(normalizeSettings({ appearance: { gazeFollow: 'no' } }).appearance.gazeFollow, true)
+
+  const mainSrc = readFileSync(new URL('../packages/pet-shell/main.js', import.meta.url), 'utf8')
+  const live2dSrc = readFileSync(new URL('../packages/pet-shell/renderer/live2d.js', import.meta.url), 'utf8')
+  const settingsHtml = readFileSync(new URL('../packages/pet-shell/renderer/settings.html', import.meta.url), 'utf8')
+  assert.ok(mainSrc.includes('maybePushGaze(') && mainSrc.includes('GAZE_IDLE_RETURN_MS'), 'main.js 必须轮询推送视线且带静止回正')
+  assert.ok(/if \(dndMode\)\s*\{[^}]*maybePushGaze\(/s.test(mainSrc), '勿扰模式下仍须继续推送视线追踪')
+  assert.equal(/function maybePushGaze\([\s\S]*?!dndMode/.test(mainSrc.match(/function maybePushGaze\([\s\S]*?\n\}/)?.[0] ?? ''), false, 'maybePushGaze 不得因勿扰模式关闭视线追踪')
+  assert.equal(/if \(dndMode\)/.test(mainSrc.match(/function syncAgentBubble\(\)[\s\S]*?\n  \}/)?.[0] ?? ''), false, '勿扰模式下侧边图标与文字气泡仍应正常显示')
+  assert.equal(/const bubble = dndMode/.test(mainSrc), false, '勿扰模式不得关闭侧边台词气泡开关')
+  assert.ok(live2dSrc.includes('applyGaze(') && live2dSrc.includes('export function setGaze'), 'live2d.js 必须接入视线叠加')
+  assert.ok(/id="gazeFollow"/.test(settingsHtml), '设置窗外观页必须提供视线追踪开关')
+  assert.ok(requiredInRelease({ withModel: false }).includes('packages/pet-shell/renderer/gaze-math.js'), '发行包必需清单要包含 gaze-math.js')
+})
+
+// ── [35] 应用内增量更新（动态镜像 + 纯 Node ZIP 解压 + SHA256 校验 + 原子替换与回滚）──
+console.log('\n[35] 应用内增量更新')
+
+await checkAsync('更新清单：downloadMirrors / 单资产 mirrors 解析、去重保序展开与序列化往返', async () => {
+  const {
+    parseManifest,
+    serializeManifest,
+    pickIncrementalAsset,
+    resolveDownloadUrls,
+  } = await import('./lib/update-check.mjs')
+
+  const raw = {
+    schema: 1,
+    latest: '0.4.2',
+    releasedAt: '2026-12-28',
+    notes: '测试更新',
+    releaseUrl: 'https://github.com/dddddhxwys/xilian-pet/releases',
+    downloadMirrors: ['https://ghfast.top/{url}', 'https://gh-proxy.com/'],
+    assets: [
+      {
+        version: '0.4.2',
+        flavor: 'full-model',
+        file: 'xilian-pet-v0.4.2-full-model.zip',
+        size: 165000000,
+        sha256: 'a'.repeat(64),
+        url: 'https://github.com/dddddhxwys/xilian-pet/releases/download/v0.4.2/xilian-pet-v0.4.2-full-model.zip',
+      },
+      {
+        version: '0.4.2',
+        flavor: 'slim-model',
+        file: 'xilian-pet-v0.4.2-slim-model.zip',
+        size: 4500000,
+        sha256: 'b'.repeat(64),
+        url: 'https://github.com/dddddhxwys/xilian-pet/releases/download/v0.4.2/xilian-pet-v0.4.2-slim-model.zip',
+        mirrors: ['https://cdn.example.com/xilian-pet-v0.4.2-slim-model.zip'],
+      },
+    ],
+  }
+
+  const parsed = parseManifest(JSON.stringify(raw))
+  const roundTripped = parseManifest(serializeManifest(parsed))
+  assert.deepEqual(roundTripped.downloadMirrors, raw.downloadMirrors, 'downloadMirrors 必须往返保留')
+
+  const inc = pickIncrementalAsset(roundTripped)
+  assert.equal(inc?.flavor, 'slim-model', '增量更新必须固定挑选最新版的 slim-model')
+  const urls = resolveDownloadUrls(inc, roundTripped)
+  assert.deepEqual(urls, [
+    'https://cdn.example.com/xilian-pet-v0.4.2-slim-model.zip',
+    'https://github.com/dddddhxwys/xilian-pet/releases/download/v0.4.2/xilian-pet-v0.4.2-slim-model.zip',
+    'https://ghfast.top/https://github.com/dddddhxwys/xilian-pet/releases/download/v0.4.2/xilian-pet-v0.4.2-slim-model.zip',
+    'https://gh-proxy.com/https://github.com/dddddhxwys/xilian-pet/releases/download/v0.4.2/xilian-pet-v0.4.2-slim-model.zip',
+  ])
+
+  assert.throws(
+    () => parseManifest(JSON.stringify({ ...raw, downloadMirrors: 'not-an-array' })),
+    /downloadMirrors/,
+    '非法 downloadMirrors 必须抛错',
+  )
+})
+
+await checkAsync('ZIP 解压器：往返校验（含中文路径与顶层目录剥离）、拦截路径穿越与损坏 CRC32', async () => {
+  const { writeZipToBuffer } = await import('./lib/zip-writer.mjs')
+  const { extractZipBuffer, sanitizeZipEntryPath } = await import('./lib/zip-reader.mjs')
+  const { mkdtempSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+
+  const zipBuf = writeZipToBuffer([
+    { name: 'xilian-pet-v0.4.2-slim-model/package.json', data: Buffer.from('{"version":"0.4.2"}\n', 'utf8') },
+    { name: 'xilian-pet-v0.4.2-slim-model/安装.cmd', data: Buffer.from('@echo off\r\necho ok\r\n', 'utf8') },
+    { name: 'xilian-pet-v0.4.2-slim-model/packages/pet-shell/main.js', data: Buffer.from('console.log("ok")\n'.repeat(20), 'utf8') },
+  ])
+
+  const dest = mkdtempSync(join(tmpdir(), 'xilian-zip-test-'))
+  try {
+    const res = extractZipBuffer(zipBuf, dest, { stripTopDir: true })
+    assert.equal(res.strippedPrefix, 'xilian-pet-v0.4.2-slim-model/')
+    assert.equal(readFileSync(join(dest, 'package.json'), 'utf8'), '{"version":"0.4.2"}\n')
+    assert.equal(readFileSync(join(dest, '安装.cmd'), 'utf8'), '@echo off\r\necho ok\r\n')
+    assert.ok(readFileSync(join(dest, 'packages/pet-shell/main.js'), 'utf8').includes('console.log("ok")'))
+  } finally {
+    rmSync(dest, { recursive: true, force: true })
+  }
+
+  // 路径穿越必须全部拒绝
+  for (const evil of ['../evil.txt', 'a/../../evil.txt', '/etc/passwd', 'C:/Windows/evil.dll', 'foo\\..\\bar']) {
+    assert.throws(() => sanitizeZipEntryPath(evil), /拒绝/, `必须拒绝危险路径：${evil}`)
+  }
+
+  // 破坏中央目录里的 CRC32 → 解压必须失败
+  const badCrc = Buffer.from(zipBuf)
+  const cdPos = badCrc.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]))
+  assert.ok(cdPos >= 0)
+  // 找第一个非目录条目（package.json），翻转它的 CRC 字节
+  let pos = cdPos
+  while (pos >= 0 && pos < badCrc.length) {
+    const nameLen = badCrc.readUInt16LE(pos + 28)
+    const name = badCrc.subarray(pos + 46, pos + 46 + nameLen).toString('utf8')
+    if (name.endsWith('package.json')) {
+      badCrc[pos + 16] ^= 0xff
+      break
+    }
+    pos = badCrc.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]), pos + 46)
+  }
+  const destBad = mkdtempSync(join(tmpdir(), 'xilian-zip-bad-'))
+  try {
+    assert.throws(() => extractZipBuffer(badCrc, destBad), /CRC32/, 'CRC32 被篡改时必须拒收')
+  } finally {
+    rmSync(destBad, { recursive: true, force: true })
+  }
+})
+
+await checkAsync('多源下载：SHA256 不匹配自动删残包并切换下一源，全失败不留脏文件', async () => {
+  const { downloadWithMirrors } = await import('../packages/pet-shell/updater.js')
+  const { createHash } = await import('node:crypto')
+  const { mkdtempSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+
+  const validPayload = Buffer.from('REAL-UPDATE-ZIP-PAYLOAD-CONTENT')
+  const validHash = createHash('sha256').update(validPayload).digest('hex')
+  const tamperedPayload = Buffer.from('TAMPERED-MIRROR-HTML-PAGE')
+
+  const makeStream = (buf) =>
+    new ReadableStream({
+      start(controller) {
+        controller.enqueue(buf)
+        controller.close()
+      },
+    })
+
+  const dir = mkdtempSync(join(tmpdir(), 'xilian-dl-test-'))
+  const dest = join(dir, 'update.zip')
+  try {
+    const progressEvents = []
+    const res = await downloadWithMirrors({
+      urls: ['https://s1.test/a.zip', 'https://s2.test/a.zip', 'https://s3.test/a.zip'],
+      destPath: dest,
+      expectedSha256: validHash,
+      expectedSize: validPayload.length,
+      onProgress: (p) => progressEvents.push(p),
+      fetchImpl: async (url) => {
+        if (url.includes('s1.test')) return { ok: false, status: 502 }
+        if (url.includes('s2.test')) {
+          return { ok: true, status: 200, headers: new Headers({ 'content-length': String(tamperedPayload.length) }), body: makeStream(tamperedPayload) }
+        }
+        return { ok: true, status: 200, headers: new Headers({ 'content-length': String(validPayload.length) }), body: makeStream(validPayload) }
+      },
+    })
+
+    assert.equal(res.ok, true, '第 3 源应当下载成功')
+    assert.equal(res.url, 'https://s3.test/a.zip')
+    assert.equal(res.attempts.length, 3)
+    assert.match(res.attempts[1].reason, /SHA256/, '第 2 源必须因 SHA256 不匹配被拒')
+    assert.equal(existsSync(`${dest}.part`), false, '不得残留 .part 文件')
+    assert.deepEqual(readFileSync(dest), validPayload)
+    assert.ok(progressEvents.some((p) => p.percent === 100), '完成时必须上报 100% 进度')
+
+    // 全源失败不得留下目标文件或残包
+    const destFail = join(dir, 'fail.zip')
+    const failRes = await downloadWithMirrors({
+      urls: ['https://bad1.test/a.zip', 'https://bad2.test/a.zip'],
+      destPath: destFail,
+      expectedSha256: validHash,
+      fetchImpl: async () => ({ ok: true, status: 200, headers: new Headers(), body: makeStream(tamperedPayload) }),
+    })
+    assert.equal(failRes.ok, false)
+    assert.equal(existsSync(destFail), false)
+    assert.equal(existsSync(`${destFail}.part`), false)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await checkAsync('原地增量替换：保护 .state 与 Electron、保留 full-model 形态、拒绝 .git 目录、写入失败自动回滚', async () => {
+  const { applyStagedUpdate, detectPluginChanged, isProtectedPath, mergeVersionTxt } = await import(
+    '../packages/pet-shell/apply-update.mjs'
+  )
+  const { mkdtempSync, mkdirSync, writeFileSync, copyFileSync, rmSync } = await import('node:fs')
+  const { dirname } = await import('node:path')
+  const { tmpdir } = await import('node:os')
+
+  // 保护路径断言
+  assert.equal(isProtectedPath('.state/settings.json'), true)
+  assert.equal(isProtectedPath('packages/pet-shell/.state/window.json'), true)
+  assert.equal(isProtectedPath('node_modules/electron/dist/electron.exe'), true)
+  assert.equal(isProtectedPath('.git/HEAD'), true)
+  assert.equal(isProtectedPath('packages/pet-shell/main.js'), false)
+
+  // VERSION.txt 形态保留
+  assert.match(
+    mergeVersionTxt('版本: v0.4.1\n形态: full-model\n', '版本: v0.4.2\n形态: slim-model\n'),
+    /版本: v0\.4\.2[\s\S]*形态: full-model/,
+    'full-model 增量更新后必须保留 full-model 形态',
+  )
+
+  const base = mkdtempSync(join(tmpdir(), 'xilian-apply-test-'))
+  const rootDir = join(base, 'app')
+  const stagedDir = join(base, 'staged')
+  const backupDir = join(base, 'backup')
+  const writeF = (p, content) => {
+    mkdirSync(dirname(p), { recursive: true })
+    writeFileSync(p, content, 'utf8')
+  }
+
+  try {
+    // 构造旧安装目录
+    writeF(join(rootDir, 'package.json'), '{"version":"0.4.1"}')
+    writeF(join(rootDir, 'VERSION.txt'), '版本: v0.4.1\n形态: full-model\n')
+    writeF(join(rootDir, 'packages/pet-shell/main.js'), 'OLD_MAIN')
+    writeF(join(rootDir, 'packages/pet-shell/.state/settings.json'), '{"scale":1.25}')
+    writeF(join(rootDir, 'packages/pet-plugin/index.js'), 'PLUGIN_V1')
+    writeF(join(rootDir, 'node_modules/electron/dist/electron.exe'), 'ELECTRON_BIN')
+
+    // 构造新版暂存目录（故意塞入受保护文件以验证不会被覆盖）
+    writeF(join(stagedDir, 'package.json'), '{"version":"0.4.2"}')
+    writeF(join(stagedDir, 'VERSION.txt'), '版本: v0.4.2\n形态: slim-model\n')
+    writeF(join(stagedDir, 'packages/pet-shell/main.js'), 'NEW_MAIN')
+    writeF(join(stagedDir, 'packages/pet-shell/new-feature.js'), 'BRAND_NEW')
+    writeF(join(stagedDir, 'packages/pet-shell/.state/settings.json'), '{"scale":0.6}')
+    writeF(join(stagedDir, 'packages/pet-plugin/index.js'), 'PLUGIN_V2')
+    writeF(join(stagedDir, 'node_modules/electron/dist/electron.exe'), 'FAKE_ELECTRON')
+
+    assert.equal(detectPluginChanged(rootDir, stagedDir), true, '插件改动必须被检出')
+
+    // 1) .git 保护：有 .git 时必须拒绝
+    mkdirSync(join(rootDir, '.git'), { recursive: true })
+    assert.throws(() => applyStagedUpdate({ rootDir, stagedDir, backupDir }), /\.git/, '存在 .git 目录必须拒绝覆盖')
+    rmSync(join(rootDir, '.git'), { recursive: true, force: true })
+
+    // 2) 中途写入失败 → 必须完整回滚（旧文件恢复 + 新建文件删除）
+    let calls = 0
+    assert.throws(
+      () =>
+        applyStagedUpdate({
+          rootDir,
+          stagedDir,
+          backupDir,
+          copyFileImpl: (src, dst) => {
+            calls++
+            if (calls >= 3) throw new Error('模拟磁盘写满 ENOSPC')
+            copyFileSync(src, dst)
+          },
+        }),
+      /自动完整回滚/,
+    )
+    assert.equal(readFileSync(join(rootDir, 'package.json'), 'utf8'), '{"version":"0.4.1"}', '回滚后 package.json 必须恢复旧版')
+    assert.equal(readFileSync(join(rootDir, 'packages/pet-shell/main.js'), 'utf8'), 'OLD_MAIN', '回滚后 main.js 必须恢复旧版')
+    assert.equal(existsSync(join(rootDir, 'packages/pet-shell/new-feature.js')), false, '回滚后新建文件必须被清理')
+
+    // 3) 正常覆盖
+    const summary = applyStagedUpdate({ rootDir, stagedDir, backupDir })
+    assert.ok(summary.updatedCount >= 4)
+    assert.equal(readFileSync(join(rootDir, 'packages/pet-shell/main.js'), 'utf8'), 'NEW_MAIN')
+    assert.equal(readFileSync(join(rootDir, 'packages/pet-shell/new-feature.js'), 'utf8'), 'BRAND_NEW')
+    assert.equal(readFileSync(join(rootDir, 'packages/pet-shell/.state/settings.json'), 'utf8'), '{"scale":1.25}', '.state 设置绝不能被覆盖')
+    assert.equal(readFileSync(join(rootDir, 'node_modules/electron/dist/electron.exe'), 'utf8'), 'ELECTRON_BIN', 'Electron 二进制绝不能被覆盖')
+    assert.match(readFileSync(join(rootDir, 'VERSION.txt'), 'utf8'), /版本: v0\.4\.2[\s\S]*形态: full-model/)
+    assert.equal(detectPluginChanged(rootDir, stagedDir), false, '同步完成后插件应不再显示改动')
+  } finally {
+    rmSync(base, { recursive: true, force: true })
+  }
+})
+
+await checkAsync('Updater 状态机：静默检查失败不打扰、手动检查报原因、端到端下载解压并移交重启', async () => {
+  const { createUpdater } = await import('../packages/pet-shell/updater.js')
+  const { writeZipToBuffer } = await import('./lib/zip-writer.mjs')
+  const { createHash } = await import('node:crypto')
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs')
+  const { dirname } = await import('node:path')
+  const { tmpdir } = await import('node:os')
+
+  const base = mkdtempSync(join(tmpdir(), 'xilian-updater-e2e-'))
+  const rootDir = join(base, 'app')
+  const stateDir = join(rootDir, 'packages/pet-shell/.state')
+  const writeF = (p, content) => {
+    mkdirSync(dirname(p), { recursive: true })
+    writeFileSync(p, content, 'utf8')
+  }
+
+  try {
+    writeF(join(rootDir, 'package.json'), '{"version":"0.4.1"}')
+    writeF(join(rootDir, 'packages/pet-shell/main.js'), 'OLD_MAIN')
+    writeF(join(rootDir, 'packages/pet-plugin/index.js'), 'PLUGIN_V1')
+
+    const zipBuf = writeZipToBuffer([
+      { name: 'xilian-pet-v0.4.2-slim-model/package.json', data: Buffer.from('{"version":"0.4.2"}', 'utf8') },
+      { name: 'xilian-pet-v0.4.2-slim-model/packages/pet-shell/main.js', data: Buffer.from('NEW_MAIN', 'utf8') },
+      { name: 'xilian-pet-v0.4.2-slim-model/packages/pet-plugin/index.js', data: Buffer.from('PLUGIN_V2', 'utf8') },
+    ])
+    const zipHash = createHash('sha256').update(zipBuf).digest('hex')
+    const manifestJson = JSON.stringify({
+      schema: 1,
+      latest: '0.4.2',
+      releasedAt: '2026-12-28',
+      notes: '增量更新测试版',
+      releaseUrl: 'https://github.com/dddddhxwys/xilian-pet/releases',
+      downloadMirrors: ['https://mirror.test/{url}'],
+      assets: [
+        {
+          version: '0.4.2',
+          flavor: 'slim-model',
+          file: 'xilian-pet-v0.4.2-slim-model.zip',
+          size: zipBuf.length,
+          sha256: zipHash,
+          url: 'https://github.test/v0.4.2/slim.zip',
+        },
+      ],
+    })
+
+    // 1) 静默检查失败 → 状态回到 idle（不弹红错）；手动检查失败 → failed
+    const failUpdater = createUpdater({
+      rootDir,
+      stateDir,
+      appVersion: '0.4.1',
+      fetchImpl: async () => {
+        throw new Error('offline')
+      },
+    })
+    const silentState = await failUpdater.check({ silent: true, sources: ['https://m.test/v.json'] })
+    assert.equal(silentState.status, 'idle', '启动静默检查失败不得置为 failed')
+    const manualState = await failUpdater.check({ silent: false, sources: ['https://m.test/v.json'] })
+    assert.equal(manualState.status, 'failed', '手动检查失败必须如实报告')
+
+    // 2) 正常检查 + 下载（直连失败自动切镜像）+ 解压 + 移交 worker
+    const spawned = []
+    let quitCalled = false
+    const updater = createUpdater({
+      rootDir,
+      stateDir,
+      appVersion: '0.4.1',
+      fetchImpl: async (url) => {
+        if (url.endsWith('versions.json')) {
+          return { ok: true, status: 200, text: async () => manifestJson }
+        }
+        if (url.startsWith('https://github.test/')) {
+          return { ok: false, status: 504 }
+        }
+        if (url.startsWith('https://mirror.test/')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers({ 'content-length': String(zipBuf.length) }),
+            body: new ReadableStream({
+              start(c) {
+                c.enqueue(zipBuf)
+                c.close()
+              },
+            }),
+          }
+        }
+        throw new Error(`unexpected url: ${url}`)
+      },
+    })
+
+    const checked = await updater.check({ silent: true, sources: ['https://cdn.test/versions.json'] })
+    assert.equal(checked.status, 'available')
+    assert.equal(checked.latestVersion, '0.4.2')
+    assert.equal(checked.canAutoUpdate, true)
+
+    const applied = await updater.downloadAndApply({
+      spawnImpl: (exe, args, opts) => {
+        spawned.push({ exe, args, opts })
+        return { unref() {} }
+      },
+      quitApp: () => {
+        quitCalled = true
+      },
+    })
+    assert.equal(applied.status, 'applying')
+    assert.equal(spawned.length, 1, '必须拉起独立 apply-update worker')
+    assert.equal(spawned[0].opts.env.ELECTRON_RUN_AS_NODE, '1', 'worker 必须以 ELECTRON_RUN_AS_NODE=1 运行')
+    assert.ok(spawned[0].args.includes('--plugin-changed=1'), '检测到插件变动必须透传给 worker')
+    assert.ok(existsSync(join(stateDir, 'update-staging', 'apply-update.mjs')), 'worker 脚本必须先复制到暂存区')
+    await new Promise((r) => setTimeout(r, 200))
+    assert.equal(quitCalled, true, '移交 worker 后必须触发退出当前桌宠')
+  } finally {
+    rmSync(base, { recursive: true, force: true })
+  }
 })
 
 console.log(`\n${'─'.repeat(56)}`)

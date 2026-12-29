@@ -3,7 +3,7 @@
  *
  * 做法：
  *  1. 按来源（dsh / agy / codex / claude）查找本机常见的 .exe 安装路径（含 WindowsApps 商店包）；
- *  2. 交给 Electron 的 `app.getFileIcon(exePath, { size: 'normal' })` 提取系统级原版应用图标并转成 data URL；
+ *  2. Codex 商店版先从应用包取浅底图标，其余交给 Electron 提取可执行文件图标；
  *  3. 结果按来源做内存缓存；找不到或提取失败时返回 null，由渲染端优雅回退到内置矢量图标。
  */
 
@@ -52,9 +52,8 @@ export function findAgentExeCandidates(source, { env = process.env, readdirSync 
         for (const name of entries) {
           if (/^OpenAI\.Codex_/i.test(name)) {
             const pkgDir = path.win32.join(winApps, name)
-            add(path.win32.join(pkgDir, 'Codex.exe'))
             add(path.win32.join(pkgDir, 'chatgpt-desktop.exe'))
-            add(path.win32.join(pkgDir, 'openai-skydive-taskbar.exe'))
+            add(path.win32.join(pkgDir, 'Codex.exe'))
           }
         }
       } catch {
@@ -79,12 +78,41 @@ export function findAgentExeCandidates(source, { env = process.env, readdirSync 
   return out
 }
 
+// 商店版的启动别名会让 getFileIcon 返回非空的 Windows 通用程序图标。
+// 从别名找到实际包目录，无需枚举受保护的 Program Files 或写死盘符和版本号。
+function codexPackageTarget(alias, readlinkSync) {
+  if (!/^OpenAI\.Codex_/i.test(path.win32.basename(path.win32.dirname(alias)))) return null
+  try {
+    const target = readlinkSync(alias)
+    if (/^[A-Z]:\\.*\\OpenAI\.Codex_[^\\]+\\app\\(?:ChatGPT|Codex)\.exe$/i.test(target)) return target
+  } catch {}
+  return null
+}
+
+function codexPackageIcon(target, readFileSync) {
+  const assets = path.win32.join(path.win32.dirname(target), '..', 'assets')
+  // 气泡始终为浅色。普通 unplated 可能是透明底白标，缩到 24px 几乎看不见。
+  for (const size of [96, 64, 48]) {
+    const file = path.win32.join(assets, 'Square44x44Logo.targetsize-' + size + '_altform-lightunplated.png')
+    try {
+      const png = readFileSync(file)
+      if (png.length > 24 && png.readUInt32BE(0) === 0x89504e47 && png.readUInt32BE(4) === 0x0d0a1a0a) {
+        return 'data:image/png;base64,' + png.toString('base64')
+      }
+    } catch {}
+  }
+  return null
+}
+
 /**
  * 创建带缓存的应用图标解析器。
  *
  * @param {{
  *   getFileIcon?: (filePath: string, opts?: { size?: 'small' | 'normal' | 'large' }) => Promise<{ isEmpty?: () => boolean, toDataURL?: () => string } | null>,
  *   existsSync?: (p: string) => boolean,
+ *   lstatSync?: Function,
+ *   readlinkSync?: Function,
+ *   readFileSync?: Function,
  *   readdirSync?: (p: string) => string[],
  *   env?: Record<string, string | undefined>,
  *   log?: Function
@@ -94,6 +122,8 @@ export function createAgentIconResolver({
   getFileIcon = null,
   existsSync = fs.existsSync,
   lstatSync = fs.lstatSync,
+  readlinkSync = fs.readlinkSync,
+  readFileSync = fs.readFileSync,
   readdirSync = fs.readdirSync,
   env = process.env,
   log = () => {},
@@ -120,15 +150,24 @@ export function createAgentIconResolver({
         return null
       }
       const candidates = findAgentExeCandidates(key, { env, readdirSync })
-      for (const exePath of candidates) {
+      for (const candidate of candidates) {
+        const target = key === 'codex' ? codexPackageTarget(candidate, readlinkSync) : null
+        if (target) {
+          const iconUrl = codexPackageIcon(target, readFileSync)
+          if (iconUrl) {
+            cache.set(key, iconUrl)
+            log('侧边气泡：已读取 Codex 商店包浅底图标')
+            return iconUrl
+          }
+        }
+        const exePath = target ?? candidate
         let exists = false
         try {
           exists = Boolean(existsSync(exePath))
         } catch {
           exists = false
         }
-        // Windows Store / MSIX 的 App Execution Alias（如 WindowsApps\OpenAI.Codex_*\chatgpt-desktop.exe）
-        // 是 NTFS 重解析点：fs.existsSync 会返回 false，但 fs.lstatSync 成功，且 app.getFileIcon 可直接提取图标。
+        // 无法解析的旧版别名仍可尝试 lstat，避免 existsSync 对重解析点误报不存在。
         if (!exists && typeof lstatSync === 'function') {
           try {
             lstatSync(exePath)

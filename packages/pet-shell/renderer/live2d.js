@@ -68,6 +68,7 @@ import {
   resolvePokeParams,
   HANDS_DOWN,
 } from './motion-policy.js'
+import { gazeParamDeltas, stepGaze } from './gaze-math.js'
 // ⚠️ 必须是**同目录**的相对路径：`pet://app/` 只服务 renderer/ 目录，
 //    `../hit-test.js` 会被解析成 pet://app/hit-test.js → 404 → 整个模块加载失败 → 静默降级成占位图 ✗（实机踩过）
 import { PART_NAMES, PART_ZONES, pickPartAt, rawToLocal } from './hit-math.js'
@@ -1958,9 +1959,61 @@ function applyState() {
   setDizzyEyes(mapped.dizzy === true)
   // 眨眼也在这里输出 —— 位置在动作之后，才能压过被动作冻结的眼睛参数
   applyBlink(performance.now())
+  // 视线追踪（眼神 + 轻微转头）：叠加在动作与眨眼之上，摸头/审批蚊香眼时自动平滑回正
+  applyGaze(performance.now())
   // ⚠️ **最后一步**：分区互动的临时参数覆盖（摸头顶）。
   //    必须排在 `applyBlink()` 之后 —— 否则眨眼接管会把我们压下去的眼睑又顶回来 ✗
   applyPokeParams()
+}
+
+// ── 视线追踪（眼神 + 轻微转头）─────────────────────────────────────
+let gazeTarget = { x: 0, y: 0 }
+let gazeCurrent = { x: 0, y: 0 }
+let gazeEnabled = true
+let gazeLastAt = 0
+
+export function setGaze(payload) {
+  gazeEnabled = payload?.enabled !== false
+  if (!gazeEnabled) {
+    gazeTarget = { x: 0, y: 0 }
+    return
+  }
+  const x = Number.isFinite(payload?.x) ? payload.x : 0
+  const y = Number.isFinite(payload?.y) ? payload.y : 0
+  gazeTarget = { x, y }
+}
+
+function applyGaze(now) {
+  const dt = gazeLastAt > 0 ? now - gazeLastAt : 16
+  gazeLastAt = now
+  // 审批蚊香眼 / 摸头闭眼中 / 开关关闭时平滑回正，不与特殊动作打架
+  const active = gazeEnabled && !dizzyActive() && pokeCfg === null
+  const goal = active ? gazeTarget : { x: 0, y: 0 }
+  gazeCurrent = stepGaze(gazeCurrent, goal, dt)
+  if (Math.abs(gazeCurrent.x) < 0.001 && Math.abs(gazeCurrent.y) < 0.001) return
+
+  const core = state.model?.internalModel?.coreModel
+  if (!core) return
+  const deltas = gazeParamDeltas(gazeCurrent)
+  const clampRange = {
+    ParamEyeBallX: [-1, 1],
+    ParamEyeBallY: [-1, 1],
+    ParamAngleX: [-30, 30],
+    ParamAngleY: [-30, 30],
+    ParamAngleZ: [-30, 30],
+  }
+  const out = {}
+  for (const [id, delta] of Object.entries(deltas)) {
+    let base = 0
+    try {
+      base = core.getParameterValueById(id) ?? 0
+    } catch {
+      continue
+    }
+    const [lo, hi] = clampRange[id] ?? [-30, 30]
+    out[id] = Math.min(hi, Math.max(lo, base + delta))
+  }
+  setParams(out)
 }
 
 /**

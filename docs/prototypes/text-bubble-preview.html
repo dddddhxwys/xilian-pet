@@ -1,0 +1,669 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>昔涟桌宠 · 侧边文字气泡 3 套高阶美学概念</title>
+    <style>
+      :root {
+        --stage-bg: radial-gradient(circle at 22% 18%, #1e1a2b 0%, #121119 58%, #0b0b10 100%);
+        --stage-card: rgba(255, 255, 255, 0.035);
+        --stage-border: rgba(255, 255, 255, 0.085);
+        --stage-text: #f3eff7;
+        --stage-sub: #a59eb3;
+        --bar-bg: rgba(16, 15, 23, 0.86);
+        --accent: #e889a6;
+        --accent-strong: #de7c9c;
+        --violet: #a98bd8;
+        --gold: #dfc07a;
+      }
+
+      body[data-wall="light"] {
+        --stage-bg: radial-gradient(circle at 20% 15%, #f8eef4 0%, #ebe6f1 52%, #e1e5ef 100%);
+        --stage-card: rgba(255, 255, 255, 0.56);
+        --stage-border: rgba(39, 35, 44, 0.08);
+        --stage-text: #27232c;
+        --stage-sub: #696275;
+        --bar-bg: rgba(255, 255, 255, 0.86);
+      }
+
+      * {
+        margin: 0;
+        padding: 0;
+        box-sizing: border-box;
+      }
+
+      body {
+        min-height: 100vh;
+        background: var(--stage-bg);
+        color: var(--stage-text);
+        font-family: "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+        -webkit-font-smoothing: antialiased;
+        transition: background 240ms ease, color 240ms ease;
+      }
+
+      .bar {
+        position: sticky;
+        top: 0;
+        z-index: 40;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 12px 26px;
+        background: var(--bar-bg);
+        backdrop-filter: blur(14px);
+        border-bottom: 1px solid var(--stage-border);
+      }
+      .bar h1 {
+        font-size: 15px;
+        font-weight: 700;
+      }
+      .bar p {
+        font-size: 12px;
+        color: var(--stage-sub);
+        margin-top: 2px;
+      }
+      .controls {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 10px;
+      }
+      .seg {
+        display: inline-flex;
+        padding: 2px;
+        border-radius: 7px;
+        background: rgba(130, 122, 148, 0.14);
+        border: 1px solid var(--stage-border);
+      }
+      .seg button,
+      .act-btn {
+        border: 0;
+        background: transparent;
+        color: var(--stage-sub);
+        font: inherit;
+        font-size: 12px;
+        padding: 5px 10px;
+        border-radius: 5px;
+        cursor: pointer;
+      }
+      .seg button.active {
+        background: #fff;
+        color: #27232c;
+        font-weight: 600;
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+      }
+      .act-btn {
+        background: rgba(232, 137, 166, 0.16);
+        color: #f4acc4;
+        border: 1px solid rgba(232, 137, 166, 0.38);
+        font-weight: 600;
+      }
+      body[data-wall="light"] .act-btn {
+        color: #cf6789;
+      }
+
+      main {
+        max-width: 1360px;
+        margin: 0 auto;
+        padding: 28px 26px 56px;
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(390px, 1fr));
+        gap: 24px;
+      }
+
+      .card {
+        border-radius: 14px;
+        background: var(--stage-card);
+        border: 1px solid var(--stage-border);
+        padding: 18px 20px 22px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+      .card h2 {
+        font-size: 14.5px;
+        font-weight: 700;
+        display: flex;
+        align-items: center;
+        gap: 7px;
+      }
+      .tag {
+        font-size: 10.5px;
+        font-weight: 600;
+        padding: 2px 6px;
+        border-radius: 4px;
+        background: rgba(232, 137, 166, 0.16);
+        color: #f2a3bc;
+        border: 1px solid rgba(232, 137, 166, 0.35);
+      }
+      body[data-wall="light"] .tag {
+        color: #cf6789;
+      }
+      .card-desc {
+        font-size: 12px;
+        line-height: 1.58;
+        color: var(--stage-sub);
+      }
+
+      .stage {
+        position: relative;
+        height: 256px;
+        border-radius: 11px;
+        border: 1px dashed var(--stage-border);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 14px;
+        padding: 12px;
+        overflow: hidden;
+      }
+      .stage[data-side="right"] {
+        flex-direction: row-reverse;
+      }
+
+      .pet-ref {
+        position: relative;
+        width: 108px;
+        height: 108px;
+        display: grid;
+        place-items: center;
+        flex: none;
+        transform: translateY(14px);
+      }
+      .pet-ref img {
+        width: 96px;
+        height: 96px;
+        border-radius: 24px;
+        object-fit: cover;
+        filter: drop-shadow(0 8px 18px rgba(0, 0, 0, 0.25));
+      }
+      .pet-ref span {
+        position: absolute;
+        bottom: -14px;
+        font-size: 10.5px;
+        color: var(--stage-sub);
+      }
+
+      .side-stack {
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+        align-items: flex-end;
+      }
+      .stage[data-side="right"] .side-stack {
+        align-items: flex-start;
+      }
+
+      /* 上方已定稿的「方案 1 · 琉璃记忆水泡」 */
+      .agent-bubble-ref {
+        position: relative;
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 8px 13px;
+        border-radius: 999px;
+        background: radial-gradient(
+          circle at 26% 18%,
+          rgba(255, 255, 255, 0.94) 0%,
+          rgba(255, 245, 251, 0.78) 46%,
+          rgba(232, 218, 252, 0.62) 100%
+        );
+        border: 1px solid rgba(255, 255, 255, 0.78);
+        box-shadow:
+          0 7px 20px rgba(30, 18, 52, 0.16),
+          0 0 0 1px rgba(232, 137, 166, 0.28),
+          inset 0 2px 6px rgba(255, 255, 255, 0.92);
+      }
+      .agent-bubble-ref.hidden-ref {
+        display: none;
+      }
+      .agent-bubble-ref svg {
+        width: 22px;
+        height: 22px;
+      }
+      .ref-dots {
+        display: inline-flex;
+        gap: 3px;
+      }
+      .ref-dots i {
+        width: 4px;
+        height: 4px;
+        border-radius: 50%;
+        background: #e889a6;
+        opacity: 0.72;
+      }
+
+      /* ── 共用：真实羽毛笔写字动画 ── */
+      .bline {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+      }
+      .bt {
+        min-width: 0;
+        line-height: 1.5;
+      }
+      .bq {
+        flex: none;
+        position: relative;
+        width: 44px;
+        height: 28px;
+      }
+      .bq-ink {
+        position: absolute;
+        left: 0;
+        top: 0;
+        width: 38px;
+        height: 28px;
+        overflow: visible;
+      }
+      .bq-ink path {
+        fill: none;
+        stroke: var(--accent-strong);
+        stroke-width: 1.25;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+        stroke-dasharray: 100;
+        stroke-dashoffset: 100;
+        animation: bqInk 2.8s linear infinite;
+      }
+      .bq-pen {
+        position: absolute;
+        left: 0;
+        top: 0;
+        width: 20px;
+        height: 20px;
+        background: url(../../packages/pet-shell/renderer/assets/bubble-quill.png) center / contain no-repeat;
+        offset-path: path("M4 26 C8 15 12 28 17 19 S26 9 31 21 S34 24 37 18");
+        offset-distance: 0%;
+        offset-rotate: 0deg;
+        offset-anchor: 14% 86%;
+        animation: bqPen 2.8s linear infinite;
+      }
+      @keyframes bqInk {
+        0% { stroke-dashoffset: 100; opacity: 1; }
+        58% { stroke-dashoffset: 0; opacity: 1; }
+        70% { stroke-dashoffset: 0; opacity: 1; }
+        86% { stroke-dashoffset: 0; opacity: 0; }
+        100% { stroke-dashoffset: 0; opacity: 0; }
+      }
+      @keyframes bqPen {
+        0% { offset-distance: 0%; opacity: 1; }
+        58% { offset-distance: 100%; opacity: 1; }
+        70% { offset-distance: 100%; opacity: 1; }
+        86% { offset-distance: 100%; opacity: 0; }
+        100% { offset-distance: 100%; opacity: 0; }
+      }
+
+      .tb-demo {
+        transition: opacity 300ms ease, transform 320ms cubic-bezier(0.22, 1, 0.36, 1);
+      }
+      .tb-demo.leaving {
+        opacity: 0;
+        transform: translateY(5px) scale(0.96);
+      }
+
+      /* =====================================================================
+         概念 A：「昔涟诗签」藏书票双框折页（《如我所书》书卷工艺感）
+         ===================================================================== */
+      .poem-card {
+        position: relative;
+        max-width: 244px;
+        padding: 11px 16px 11px 14px;
+        border-radius: 3px 11px 11px 3px;
+        background:
+          linear-gradient(155deg, rgba(255, 253, 254, 0.96) 0%, rgba(252, 245, 249, 0.92) 100%);
+        box-shadow:
+          0 10px 26px rgba(24, 16, 38, 0.22),
+          0 1px 4px rgba(232, 137, 166, 0.2);
+        color: #35293d;
+        font-family: "LXGW WenKai", "Noto Serif SC", "Songti SC", "KaiTi", "Microsoft YaHei UI", serif;
+        font-size: 13px;
+        letter-spacing: 0.4px;
+      }
+      .stage[data-side="left"] .poem-card {
+        border-radius: 11px 3px 3px 11px;
+      }
+      /* 藏书票式精致内细金粉框 */
+      .poem-card::before {
+        content: "";
+        position: absolute;
+        inset: 3.5px;
+        border-radius: inherit;
+        border: 1px solid rgba(217, 180, 110, 0.38);
+        pointer-events: none;
+      }
+      /* 书脊一侧的樱粉金渐变丝带边 */
+      .poem-card::after {
+        content: "";
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        width: 3px;
+        background: linear-gradient(180deg, #f09bb7 0%, #dfc07a 52%, #b594e0 100%);
+      }
+      .stage[data-side="right"] .poem-card::after {
+        left: 0;
+        border-radius: 3px 0 0 3px;
+      }
+      .stage[data-side="left"] .poem-card::after {
+        right: 0;
+        border-radius: 0 3px 3px 0;
+      }
+      .poem-star {
+        position: absolute;
+        top: 5px;
+        right: 8px;
+        font-size: 9px;
+        color: #d6a96c;
+        opacity: 0.82;
+        animation: starBreath 2.6s ease-in-out infinite;
+      }
+      .stage[data-side="left"] .poem-star {
+        right: auto;
+        left: 8px;
+      }
+      .poem-card .bt {
+        padding-bottom: 2px;
+        background-image: linear-gradient(90deg, rgba(224, 123, 155, 0.32), rgba(169, 139, 216, 0.14), transparent);
+        background-size: 100% 1px;
+        background-repeat: no-repeat;
+        background-position: 0 100%;
+      }
+
+      /* =====================================================================
+         概念 B：「忆晶棱镜」切角水晶流光片（二次元通透晶面 + 虹彩扫光）
+         ===================================================================== */
+      .prism-wrap {
+        position: relative;
+        max-width: 244px;
+        filter: drop-shadow(0 8px 20px rgba(24, 14, 48, 0.24));
+      }
+      .prism-card {
+        position: relative;
+        padding: 10px 16px 10px 13px;
+        /* 八边形微切角水晶轮廓 */
+        clip-path: polygon(10px 0, calc(100% - 10px) 0, 100% 10px, 100% calc(100% - 10px), calc(100% - 10px) 100%, 10px 100%, 0 calc(100% - 10px), 0 10px);
+        background: linear-gradient(
+          135deg,
+          rgba(255, 255, 255, 0.88) 0%,
+          rgba(255, 240, 249, 0.78) 46%,
+          rgba(227, 213, 252, 0.72) 100%
+        );
+        backdrop-filter: blur(12px);
+        color: #2f2538;
+        font-size: 12.5px;
+        font-weight: 500;
+        overflow: hidden;
+      }
+      /* 晶面斜向流动虹彩扫光 */
+      .prism-card::before {
+        content: "";
+        position: absolute;
+        inset: -20% -60%;
+        background: linear-gradient(
+          112deg,
+          transparent 36%,
+          rgba(255, 255, 255, 0.72) 48%,
+          rgba(246, 192, 220, 0.35) 53%,
+          transparent 64%
+        );
+        animation: prismSheen 5.2s ease-in-out infinite;
+        pointer-events: none;
+      }
+      /* 顶部与底部的水晶折射高光线 */
+      .prism-card::after {
+        content: "";
+        position: absolute;
+        inset: 0;
+        box-shadow:
+          inset 0 1.5px 0 rgba(255, 255, 255, 0.95),
+          inset 0 -1.5px 0 rgba(180, 145, 232, 0.48);
+        pointer-events: none;
+      }
+      .prism-shard {
+        position: absolute;
+        width: 7px;
+        height: 7px;
+        background: linear-gradient(135deg, #ffffff, #f2b4cd);
+        transform: rotate(45deg);
+        box-shadow: 0 0 8px rgba(232, 137, 166, 0.65);
+        animation: shardFloat 3s ease-in-out infinite;
+      }
+      .prism-shard.s1 { top: -4px; right: 14px; }
+      .prism-shard.s2 { bottom: -4px; left: 16px; width: 5px; height: 5px; background: linear-gradient(135deg, #fff, #c7b0f4); animation-delay: 1.4s; }
+
+      /* =====================================================================
+         概念 C：「星尘飘带」无方框丝绸笔刷（完全取消左右竖边框，仙气飘逸）
+         ===================================================================== */
+      .ribbon-card {
+        position: relative;
+        max-width: 256px;
+        padding: 10px 22px 10px 18px;
+        background: linear-gradient(
+          90deg,
+          rgba(255, 248, 252, 0) 0%,
+          rgba(255, 250, 253, 0.86) 14%,
+          rgba(255, 246, 251, 0.9) 84%,
+          rgba(255, 248, 252, 0) 100%
+        );
+        color: #302638;
+        font-size: 12.5px;
+        font-weight: 500;
+        letter-spacing: 0.25px;
+      }
+      body[data-wall="dark"] .ribbon-card {
+        background: linear-gradient(
+          90deg,
+          rgba(38, 30, 54, 0) 0%,
+          rgba(42, 33, 60, 0.78) 14%,
+          rgba(52, 38, 66, 0.82) 84%,
+          rgba(38, 30, 54, 0) 100%
+        );
+        color: #faf1f6;
+        text-shadow: 0 1px 6px rgba(0, 0, 0, 0.45);
+      }
+      /* 上下两条两端渐隐的樱粉金丝线 */
+      .ribbon-card::before,
+      .ribbon-card::after {
+        content: "";
+        position: absolute;
+        left: 0;
+        right: 0;
+        height: 1px;
+        background: linear-gradient(
+          90deg,
+          transparent 0%,
+          rgba(232, 137, 166, 0.55) 18%,
+          rgba(223, 192, 122, 0.65) 52%,
+          rgba(169, 139, 216, 0.55) 82%,
+          transparent 100%
+        );
+      }
+      .ribbon-card::before { top: 0; }
+      .ribbon-card::after { bottom: 0; }
+
+      .ribbon-spark {
+        position: absolute;
+        top: 50%;
+        transform: translateY(-50%);
+        font-size: 10px;
+        color: #f2a3bc;
+        text-shadow: 0 0 8px rgba(232, 137, 166, 0.8);
+        animation: starBreath 2.2s ease-in-out infinite;
+      }
+      .stage[data-side="left"] .ribbon-spark { right: 4px; }
+      .stage[data-side="right"] .ribbon-spark { left: 4px; }
+
+      @keyframes starBreath {
+        0%, 100% { opacity: 0.45; transform: scale(0.9); }
+        50% { opacity: 1; transform: scale(1.15); }
+      }
+      @keyframes prismSheen {
+        0%, 60% { transform: translateX(-85%); }
+        100% { transform: translateX(95%); }
+      }
+      @keyframes shardFloat {
+        0%, 100% { transform: rotate(45deg) translateY(0); }
+        50% { transform: rotate(45deg) translateY(-3px); }
+      }
+    </style>
+  </head>
+  <body data-wall="dark">
+    <header class="bar">
+      <div>
+        <h1>侧边文字气泡 · 3 套高阶美学概念（打破普通方框）</h1>
+        <p>藏书票诗签 / 忆晶棱镜流光 / 无框星尘飘带 · 均搭配上方琉璃记忆水泡</p>
+      </div>
+      <div class="controls">
+        <button type="button" class="act-btn" id="nextLineBtn">换一句台词 / 演示退场</button>
+        <div class="seg" id="refSwitch">
+          <button type="button" class="active" data-ref="on">双气泡同框</button>
+          <button type="button" data-ref="off">仅文字气泡</button>
+        </div>
+        <div class="seg" id="sideSwitch">
+          <button type="button" class="active" data-side="left">昔涟左侧</button>
+          <button type="button" data-side="right">昔涟右侧</button>
+        </div>
+        <div class="seg" id="wallSwitch">
+          <button type="button" class="active" data-wall="dark">深色桌面</button>
+          <button type="button" data-wall="light">浅色桌面</button>
+        </div>
+      </div>
+    </header>
+
+    <main>
+      <!-- 概念 A：昔涟诗签 -->
+      <article class="card">
+        <h2>概念 A · 昔涟诗签（藏书票双框折页）<span class="tag">书卷工艺</span></h2>
+        <p class="card-desc">
+          呼应《如我所书》：暖珍珠宣纸底 + 藏书票式极细金粉内框 + 书脊樱粉金渐变丝带边 + 衬线/楷书体配底线，像昔涟亲手落笔的一行诗签。
+        </p>
+        <div class="stage" data-side="left" data-stage>
+          <div class="side-stack">
+            <div class="agent-bubble-ref" data-agent-ref>
+              <svg viewBox="0 0 24 24"><defs><linearGradient id="ag1" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#ff6b6b"/><stop offset="45%" stop-color="#f7c948"/><stop offset="75%" stop-color="#38d9a9"/><stop offset="100%" stop-color="#4d6bfe"/></linearGradient></defs><path d="M12 3.2c1.2 0 2.1.8 2.8 2.4l4.8 11.7c.7 1.6-.4 2.8-1.7 2.2-1.8-.9-3.6-2.8-5.9-2.8s-4.1 1.9-5.9 2.8c-1.3.6-2.4-.6-1.7-2.2L9.2 5.6C9.9 4 10.8 3.2 12 3.2z" fill="url(#ag1)"/></svg>
+              <span class="ref-dots"><i></i><i></i><i></i></span>
+            </div>
+            <div class="tb-demo poem-card" data-tb="poem"></div>
+          </div>
+          <div class="pet-ref">
+            <img src="../assets/icon.webp" alt="昔涟" />
+            <span>昔涟位置示意</span>
+          </div>
+        </div>
+      </article>
+
+      <!-- 概念 B：忆晶棱镜 -->
+      <article class="card">
+        <h2>概念 B · 忆晶棱镜（切角水晶流光片）<span class="tag">星穹质感</span></h2>
+        <p class="card-desc">
+          八边形微切角水晶片 + 晶面缓慢扫过的珍珠虹彩流光 + 两枚悬浮菱形忆晶碎钻，通透精致、和上方琉璃水泡极具同源星穹感。
+        </p>
+        <div class="stage" data-side="left" data-stage>
+          <div class="side-stack">
+            <div class="agent-bubble-ref" data-agent-ref>
+              <svg viewBox="0 0 24 24"><defs><linearGradient id="ag2" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#ff6b6b"/><stop offset="45%" stop-color="#f7c948"/><stop offset="75%" stop-color="#38d9a9"/><stop offset="100%" stop-color="#4d6bfe"/></linearGradient></defs><path d="M12 3.2c1.2 0 2.1.8 2.8 2.4l4.8 11.7c.7 1.6-.4 2.8-1.7 2.2-1.8-.9-3.6-2.8-5.9-2.8s-4.1 1.9-5.9 2.8c-1.3.6-2.4-.6-1.7-2.2L9.2 5.6C9.9 4 10.8 3.2 12 3.2z" fill="url(#ag2)"/></svg>
+              <span class="ref-dots"><i></i><i></i><i></i></span>
+            </div>
+            <div class="tb-demo prism-wrap" data-tb="prism"></div>
+          </div>
+          <div class="pet-ref">
+            <img src="../assets/icon.webp" alt="昔涟" />
+            <span>昔涟位置示意</span>
+          </div>
+        </div>
+      </article>
+
+      <!-- 概念 C：星尘飘带 -->
+      <article class="card">
+        <h2>概念 C · 星尘飘带（无框丝绸笔刷）<span class="tag">零盒子感</span></h2>
+        <p class="card-desc">
+          彻底放弃封闭方框！上下两条两端渐隐入空气的樱粉金丝线 + 柔和雾光飘带托住羽毛笔与台词，一圆一长搭配上方琉璃水泡，轻盈仙气。
+        </p>
+        <div class="stage" data-side="left" data-stage>
+          <div class="side-stack">
+            <div class="agent-bubble-ref" data-agent-ref>
+              <svg viewBox="0 0 24 24"><defs><linearGradient id="ag3" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#ff6b6b"/><stop offset="45%" stop-color="#f7c948"/><stop offset="75%" stop-color="#38d9a9"/><stop offset="100%" stop-color="#4d6bfe"/></linearGradient></defs><path d="M12 3.2c1.2 0 2.1.8 2.8 2.4l4.8 11.7c.7 1.6-.4 2.8-1.7 2.2-1.8-.9-3.6-2.8-5.9-2.8s-4.1 1.9-5.9 2.8c-1.3.6-2.4-.6-1.7-2.2L9.2 5.6C9.9 4 10.8 3.2 12 3.2z" fill="url(#ag3)"/></svg>
+              <span class="ref-dots"><i></i><i></i><i></i></span>
+            </div>
+            <div class="tb-demo ribbon-card" data-tb="ribbon"></div>
+          </div>
+          <div class="pet-ref">
+            <img src="../assets/icon.webp" alt="昔涟" />
+            <span>昔涟位置示意</span>
+          </div>
+        </div>
+      </article>
+    </main>
+
+    <script>
+      const LINES = [
+        '少女思考中...',
+        '正在调用工具...',
+        '迷迷迷...迷迷！',
+        '正在你的电脑中下载崩坏星穹铁道...',
+        '正在构思新故事...',
+        '正在落笔...',
+      ]
+      const QUILL_HTML =
+        '<svg class="bq-ink" viewBox="0 0 40 30" aria-hidden="true">' +
+        '<path d="M4 26 C8 15 12 28 17 19 S26 9 31 21 S34 24 37 18" pathLength="100" />' +
+        '</svg><i class="bq-pen" aria-hidden="true"></i>'
+
+      let lineIdx = 0
+
+      function renderLines() {
+        const text = LINES[lineIdx]
+        const rowHtml = `<div class="bline"><span class="bq">${QUILL_HTML}</span><span class="bt">${text}</span></div>`
+
+        for (const el of document.querySelectorAll('[data-tb]')) {
+          const kind = el.dataset.tb
+          if (kind === 'poem') {
+            el.innerHTML = `<span class="poem-star" aria-hidden="true">✧</span>${rowHtml}`
+          } else if (kind === 'prism') {
+            el.innerHTML = `<div class="prism-card">${rowHtml}</div><i class="prism-shard s1" aria-hidden="true"></i><i class="prism-shard s2" aria-hidden="true"></i>`
+          } else {
+            el.innerHTML = `${rowHtml}<span class="ribbon-spark" aria-hidden="true">✦</span>`
+          }
+        }
+      }
+
+      document.getElementById('nextLineBtn').addEventListener('click', () => {
+        const boxes = [...document.querySelectorAll('[data-tb]')]
+        for (const b of boxes) b.classList.add('leaving')
+        setTimeout(() => {
+          lineIdx = (lineIdx + 1) % LINES.length
+          renderLines()
+          for (const b of boxes) b.classList.remove('leaving')
+        }, 300)
+      })
+
+      function wireSeg(id, fn) {
+        const el = document.getElementById(id)
+        el.addEventListener('click', (e) => {
+          const btn = e.target.closest('button')
+          if (!btn) return
+          for (const b of el.querySelectorAll('button')) b.classList.toggle('active', b === btn)
+          fn(btn)
+        })
+      }
+
+      wireSeg('refSwitch', (btn) => {
+        const hide = btn.dataset.ref === 'off'
+        for (const r of document.querySelectorAll('[data-agent-ref]')) r.classList.toggle('hidden-ref', hide)
+      })
+      wireSeg('sideSwitch', (btn) => {
+        for (const st of document.querySelectorAll('[data-stage]')) st.dataset.side = btn.dataset.side
+      })
+      wireSeg('wallSwitch', (btn) => {
+        document.body.dataset.wall = btn.dataset.wall
+      })
+
+      renderLines()
+    </script>
+  </body>
+</html>

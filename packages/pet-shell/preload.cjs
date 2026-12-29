@@ -67,6 +67,9 @@ contextBridge.exposeInMainWorld('xilianPet', {
   openMenu: (payload) => ipcRenderer.invoke('pet:open-menu', payload ?? {}),
   /** 面板执行完动作后的提示文案 → 用气泡显示（动作在主进程执行，它回报过来） */
   onBubble: (callback) => ipcRenderer.on('pet:bubble', (_event, text) => callback(String(text))),
+  /** 把文字气泡交给主进程的侧边独立小窗显示（贴在桌宠侧边，且大小随桌宠缩放） */
+  showTextBubble: (payload) => ipcRenderer.send('pet:text-bubble-show', payload),
+  hideTextBubble: () => ipcRenderer.send('pet:text-bubble-hide'),
   /** Live2D 模型信息：{ dir, exists, url } —— url 走 pet:// 协议，避开 file:// 的 fetch 限制 */
   modelInfo: () => ipcRenderer.invoke('pet:model-info'),
   /**
@@ -85,6 +88,17 @@ contextBridge.exposeInMainWorld('xilianPet', {
    * 命中掩码跟着一起翻，所以点击不需要额外映射。
    */
   onMirror: (callback) => ipcRenderer.on('pet:mirror', (_event, value) => callback(value === true)),
+  /**
+   * 视线追踪目标：{ x, y, enabled }（归一化 [-1, 1]，主进程从全局光标算好推过来）。
+   */
+  onGaze: (callback) =>
+    ipcRenderer.on('pet:gaze', (_event, value) =>
+      callback({
+        x: Number(value?.x) || 0,
+        y: Number(value?.y) || 0,
+        enabled: value?.enabled !== false,
+      }),
+    ),
   /**
    * 行为开关：{ clickInteraction, bubble }（阶段 4）。
    * 都在渲染端生效 —— 点击互动关了只是"点了不演效果"，拖拽/右键面板照常。

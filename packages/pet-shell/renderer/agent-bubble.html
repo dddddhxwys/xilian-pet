@@ -13,9 +13,14 @@
   <body>
     <div id="agentBubble" class="ab-bubble" data-side="right" role="status" aria-live="polite" hidden>
       <span class="ab-ring" aria-hidden="true"></span>
-      <div id="abIcons" class="ab-icons"></div>
+      <div id="abIcons" class="ab-icons" hidden></div>
       <span id="abThinkDots" class="ab-think-dots" aria-hidden="true" hidden><i></i><i></i><i></i></span>
       <span id="abOverflow" class="ab-overflow" hidden></span>
+      <span id="abDivider" class="ab-divider" aria-hidden="true" hidden></span>
+      <div id="abTalk" class="ab-talk" hidden>
+        <i id="abQuill" class="ab-mini-quill" aria-hidden="true" hidden></i>
+        <span id="abTalkText" class="ab-talk-text"></span>
+      </div>
       <!-- 琉璃思考水泡的两颗相位错开小水泡（随 data-side 自动斜指向昔涟） -->
       <span class="ab-trail ab-trail-lg" aria-hidden="true"></span>
       <span class="ab-trail ab-trail-sm" aria-hidden="true"></span>

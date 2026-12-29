@@ -1,6 +1,7 @@
 /** 与变异测试共用。只在新建的隔离目录运行，不读取用户 profile。 */
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { parseDocument } from './lib/yaml-parser.mjs'
@@ -79,6 +80,29 @@ export function checkInstall(check, { addPluginRow, removePluginRow, readPluginR
     assert.deepEqual(array(removePluginRow(src, theme, '@local/xilian-pet-theme').text), [])
   })
 
+  check('官方登记补全空文档，保留注释、换行和备份，已是数组时不改写', () => {
+    for (const input of ['', '  \n', '# 说明\n', '\uFEFF# 说明\r\n', '---\n# 说明\n...\n', '# 说明\n[]\n']) {
+      fixture(({ file, register, options }) => {
+        write(file, input)
+        const opts = { ...options, official: true, register: () => register() }
+        const needsArray = !input.includes('[]')
+        assert.equal(installProfile({ ...opts, dryRun: true }).changed, needsArray)
+        assert.equal(read(file), input)
+        const result = installProfile(opts)
+        assert.equal(result.changed, needsArray)
+        if (needsArray) assert.equal(read(result.backup), input)
+        else assert.equal(read(file), input)
+        const after = read(file)
+        assert.deepEqual(array(after), [])
+        if (input.includes('# 说明')) assert.ok(after.includes('# 说明'))
+        if (input.startsWith('\uFEFF')) assert.ok(after.startsWith('\uFEFF'))
+        if (input.includes('\r\n')) assert.equal(after.replaceAll('\r\n', '').includes('\n'), false)
+        assert.equal(installProfile(opts).changed, false)
+        assert.equal(read(file), after)
+      })
+    }
+  })
+
   check('注释、主题路径、相似 id 不能冒充桌宠挂载', () => {
     const input = '# xilian-pet\n- insert:\n' + pre + oldTheme.replace('old', pet)
     const result = addPluginRow(input, { pluginEntry: 'C:/new.js' })
@@ -133,7 +157,8 @@ export function checkInstall(check, { addPluginRow, removePluginRow, readPluginR
   }))
 
   check('无效配置、可执行标签和重复挂载在修改文件或登记前拒绝', () => fixture(({ file, options }) => {
-    for (const src of ['[]\n- insert: []\n', 'key: 1\n', '- id: foo\n  config: !!js invalid\n', '- insert:\n' + old + old]) {
+    for (const src of ['[]\n- insert: []\n', 'key: 1\n', 'null\n', '- id: foo\n  config: *missing\n',
+      '- id: foo\n  config: !!js invalid\n', '- insert:\n' + old + old]) {
       let calls = 0
       write(file, src)
       assert.throws(() => installProfile({ ...options, official: true, register: () => ++calls }))
@@ -141,6 +166,101 @@ export function checkInstall(check, { addPluginRow, removePluginRow, readPluginR
       assert.equal(calls, 0)
     }
   }))
+
+  check('旧设置损坏时拒绝切换官方链接，修好后重试能迁移', () => fixture(({ dir, file, options, register, manifest }) => {
+    const oldDir = join(dir, 'old', 'packages', 'pet-plugin')
+    const from = join(dirname(oldDir), 'pet-shell', '.state', 'settings.json')
+    const to = join(dirname(options.packageDir), 'pet-shell', '.state', 'settings.json')
+    register(oldDir)
+    const previous = read(manifest)
+    let calls = 0
+    const opts = { ...options, official: true, register() { ++calls; return register() } }
+    for (const invalid of ['{"version":', '[]', 'null', 'false']) {
+      write(from, invalid)
+      assert.throws(() => installProfile(opts), /settings\.json/)
+      assert.equal(calls, 0)
+      assert.equal(read(manifest), previous)
+      assert.equal(read(file), '[]\n')
+      assert.equal(read(from), invalid)
+      assert.equal(existsSync(to), false)
+    }
+    write(from, '{"behavior":{"approvalViaPet":false}}')
+    assert.throws(() => installProfile({ ...opts, register: () => 7 }), /官方安装/)
+    assert.equal(existsSync(to), false)
+    assert.equal(installProfile(opts).migrated, true)
+    assert.equal(read(to), read(from))
+    register(oldDir)
+    write(from, '{')
+    const saved = read(to)
+    assert.equal(installProfile(opts).migrated, false)
+    assert.equal(read(to), saved)
+  }))
+
+  check('注册期间新建的设置优先，安装仍可完成', () => fixture(({ dir, options, register }) => {
+    const oldDir = join(dir, 'old', 'packages', 'pet-plugin')
+    const to = join(dirname(options.packageDir), 'pet-shell', '.state', 'settings.json')
+    write(join(dirname(oldDir), 'pet-shell', '.state', 'settings.json'), '{"old":true}')
+    register(oldDir)
+    const result = installProfile({ ...options, official: true, register() {
+      assert.equal(existsSync(to), false)
+      write(to, '{"user":true}')
+      return register()
+    } })
+    assert.equal(result.migrated, false)
+    assert.equal(read(to), '{"user":true}')
+  }))
+
+  check('同 profile 并发在登记前被拦截，异常解锁后可以重试，其他 profile 独立', () => fixture(({ file, options }) => {
+    const before = readdirSync(options.profileDir)
+    let calls = 0
+    const nested = { ...options, rowId: theme, official: true, register() { ++calls; return 0 } }
+    assert.throws(() => installProfile({ ...options, official: true, register() {
+      assert.throws(() => installProfile(nested), { code: 'XILIAN_INSTALL_BUSY' })
+      assert.equal(calls, 0)
+      assert.equal(installProfile({ ...nested, dryRun: true }).changed, false)
+      fixture(other => assert.equal(installProfile(other.options).changed, true))
+      throw new Error('模拟登记中断')
+    } }), /模拟登记中断/)
+    assert.equal(read(file), '[]\n')
+    assert.deepEqual(readdirSync(options.profileDir), before)
+    assert.equal(installProfile(options).changed, true)
+    assert.equal(installProfile(options).changed, false)
+  }))
+
+  check('保留活进程和未知锁，回收空锁及已退出进程的锁', () => {
+    for (const state of ['empty', 'unknown', 'modified', 'live', 'denied', 'exited']) {
+      fixture(({ file, options }) => {
+        const lock = join(options.profileDir, '.xilian-install.lock')
+        const marker = state === 'unknown' ? 'keep.txt' : process.pid + '-' + randomUUID()
+        const contents = state === 'modified' ? 'keep this' : ''
+        mkdirSync(lock)
+        if (state !== 'empty') write(join(lock, marker), contents)
+        const kill = process.kill
+        let probed = false
+        try {
+          process.kill = (pid, signal) => {
+            probed = true
+            assert.equal(pid, process.pid)
+            assert.equal(signal, 0)
+            if (state === 'live') return true
+            throw Object.assign(new Error(state), { code: state === 'denied' ? 'EPERM' : 'ESRCH' })
+          }
+          if (state === 'empty' || state === 'exited') {
+            assert.equal(installProfile(options).changed, true)
+            assert.equal(existsSync(lock), false)
+          } else {
+            assert.throws(() => installProfile(options), { code: 'XILIAN_INSTALL_BUSY' })
+            assert.deepEqual(readdirSync(lock), [marker])
+            assert.equal(read(join(lock, marker)), contents)
+            assert.equal(read(file), '[]\n')
+          }
+          assert.equal(probed, ['live', 'denied', 'exited'].includes(state))
+        } finally {
+          process.kill = kill
+        }
+      })
+    }
+  })
 
   check('换目录迁移外壳设置，只复制 settings.json，已有设置不覆盖', () => {
     for (const official of [true, false]) fixture(({ dir, options, file, register }) => {

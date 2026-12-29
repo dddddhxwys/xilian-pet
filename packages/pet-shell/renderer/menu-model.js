@@ -141,21 +141,22 @@ export function buildMenuView(data = {}, uiState = {}, nowMs = Date.now()) {
 
   const rawCollabs = Array.isArray(data.collabs) ? data.collabs : []
 
-  const rawSources =
-    Array.isArray(data.sources) && data.sources.length > 0
-      ? data.sources
-      : [buildDefaultDshSource(rawSessions, rawUrgent, data.link)]
+  const rawSources = Array.isArray(data.sources)
+    ? data.sources
+    : [buildDefaultDshSource(rawSessions, rawUrgent, data.link)]
   // 后台仍静默重连，但面板不再把未启动/断线渲染成醒目的"重连中"红点，统一归为 offline
   const sources = rawSources.map((s) => (s?.status === 'reconnecting' ? { ...s, status: 'offline' } : s))
+  const effectiveSelected =
+    selectedSource !== null && sources.some((s) => s.id === selectedSource) ? selectedSource : null
 
   // 按来源过滤
-  const matchesSource = (src) => selectedSource === null || src === selectedSource
+  const matchesSource = (src) => effectiveSelected === null || src === effectiveSelected
   const urgent = rawUrgent.filter((u) => matchesSource(u.source))
   const collabs = rawCollabs.filter(
     (c) =>
-      selectedSource === null ||
-      c.orchestrator === selectedSource ||
-      (Array.isArray(c.workers) && c.workers.some((w) => w.source === selectedSource)),
+      effectiveSelected === null ||
+      c.orchestrator === effectiveSelected ||
+      (Array.isArray(c.workers) && c.workers.some((w) => w.source === effectiveSelected)),
   )
 
   const filteredSessions = rawSessions.filter((s) => matchesSource(s.source))
@@ -200,7 +201,7 @@ export function buildMenuView(data = {}, uiState = {}, nowMs = Date.now()) {
   // DeepSeek 上下文条：仅当 DSH 在线（且未筛选其他来源）时挂载
   const dshSource = sources.find((s) => s.id === 'dsh')
   const dshOnline = dshSource ? dshSource.status !== 'offline' : false
-  const showDeepSeekContext = dshOnline && (selectedSource === null || selectedSource === 'dsh')
+  const showDeepSeekContext = dshOnline && (effectiveSelected === null || effectiveSelected === 'dsh')
 
   const onlineCount = sources.filter((s) => s.status !== 'offline').length
   const generalFooter =

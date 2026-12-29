@@ -145,6 +145,16 @@ body {
   background: var(--xl-accent);
 }
 
+.tab-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-left: 4px;
+  vertical-align: top;
+  border-radius: 50%;
+  background: var(--xl-accent);
+}
+
 /* ── 主体：一体分组卡片 ────────────────────────────────────────── */
 .s-body {
   flex: 1;
@@ -428,6 +438,69 @@ input[type="range"]::-webkit-slider-thumb {
 .btn-inline:hover {
   border-color: var(--xl-accent-line);
   color: var(--xl-accent-strong);
+}
+
+.btn-inline:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.btn-inline.accent {
+  border-color: var(--xl-accent);
+  background: var(--xl-grad-accent);
+  color: #fff;
+  font-weight: 600;
+}
+
+.btn-inline.accent:hover {
+  color: #fff;
+  filter: brightness(1.03);
+}
+
+.row-update {
+  position: relative;
+}
+
+.row-update .row-label {
+  flex: 1;
+  min-width: 0;
+}
+
+.row-update .row-label strong {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+}
+
+.row-update .row-label small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.update-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+
+.update-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: rgba(224, 123, 155, 0.16);
+  overflow: hidden;
+}
+
+.update-progress i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: var(--xl-accent);
+  transition: width 140ms ease;
 }
 
 /* ── 底部操作条 ────────────────────────────────────────────────── */

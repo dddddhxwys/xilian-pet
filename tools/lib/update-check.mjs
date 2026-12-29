@@ -143,6 +143,14 @@ export function parseManifest(text) {
     if (asset.url !== undefined && asset.url !== null && (typeof asset.url !== 'string' || asset.url.trim() === '')) {
       throw new Error(`${at}.url 必须是字符串或 null`)
     }
+    // 可选单资产镜像列表（高优先级，如自有 OSS / R2 直链）
+    let mirrors = []
+    if (asset.mirrors !== undefined) {
+      if (!Array.isArray(asset.mirrors) || asset.mirrors.some((m) => typeof m !== 'string' || m.trim() === '')) {
+        throw new Error(`${at}.mirrors 必须是非空字符串数组`)
+      }
+      mirrors = asset.mirrors.map((m) => m.trim())
+    }
     return {
       version: asset.version,
       flavor: asset.flavor.trim(),
@@ -150,14 +158,27 @@ export function parseManifest(text) {
       size: asset.size ?? null,
       sha256: asset.sha256,
       url: asset.url ?? null,
+      ...(mirrors.length > 0 ? { mirrors } : {}),
     }
   })
+  // 可选全局下载加速模板数组（如 ["https://ghfast.top/{url}"]），可随 versions.json 动态下发
+  let downloadMirrors = []
+  if (data.downloadMirrors !== undefined) {
+    if (
+      !Array.isArray(data.downloadMirrors) ||
+      data.downloadMirrors.some((m) => typeof m !== 'string' || m.trim() === '')
+    ) {
+      throw new Error('清单的 downloadMirrors 必须是非空字符串数组')
+    }
+    downloadMirrors = data.downloadMirrors.map((m) => m.trim())
+  }
   return {
     schema: 1,
     latest: data.latest,
     releasedAt: typeof data.releasedAt === 'string' ? data.releasedAt : null,
     notes: typeof data.notes === 'string' ? data.notes : '',
     releaseUrl: typeof data.releaseUrl === 'string' ? data.releaseUrl : null,
+    downloadMirrors,
     assets,
   }
 }
@@ -172,6 +193,50 @@ export function pickAsset(manifest, flavor) {
   if (typeof flavor !== 'string' || flavor.trim() === '') return null
   const wanted = flavor.trim()
   return manifest.assets.find((asset) => asset.flavor === wanted && asset.version === manifest.latest) ?? null
+}
+
+/**
+ * 挑应用内原地增量更新用的资产：固定取最新版的 `slim-model`（~4.5 MB，不含 Electron 二进制）。
+ * 无论本机当初装的是 full-model 还是 slim-model，原地更新都不必重下 160 MB 的 Electron。
+ */
+export function pickIncrementalAsset(manifest) {
+  return pickAsset(manifest, 'slim-model')
+}
+
+/**
+ * 为某个资产展开有序下载候选地址（去重、保序）：
+ *   1. 资产显式 `mirrors`（最高优先，适合自有 OSS / R2）；
+ *   2. GitHub Releases 直连 `asset.url`（Electron net.fetch 自动跟随系统代理，有代理最快）；
+ *   3. 清单 `downloadMirrors` 模板展开（无代理时国内加速兜底）。
+ */
+export function resolveDownloadUrls(asset, manifest = null) {
+  if (!asset || typeof asset !== 'object') return []
+  const directUrl = asset.url ?? releaseAssetUrl(asset.version, asset.file)
+  const candidates = []
+  if (Array.isArray(asset.mirrors)) {
+    for (const m of asset.mirrors) {
+      if (typeof m === 'string' && m.trim() !== '') candidates.push(m.trim())
+    }
+  }
+  if (typeof directUrl === 'string' && directUrl.trim() !== '') {
+    candidates.push(directUrl.trim())
+  }
+  const templates = Array.isArray(manifest?.downloadMirrors) ? manifest.downloadMirrors : []
+  for (const tpl of templates) {
+    if (typeof tpl !== 'string' || tpl.trim() === '') continue
+    const trimmed = tpl.trim()
+    let expanded
+    if (trimmed.includes('{url}') || trimmed.includes('{version}') || trimmed.includes('{file}')) {
+      expanded = trimmed
+        .replaceAll('{url}', directUrl)
+        .replaceAll('{version}', String(asset.version ?? ''))
+        .replaceAll('{file}', String(asset.file ?? ''))
+    } else {
+      expanded = `${trimmed.replace(/\/+$/, '')}/${directUrl}`
+    }
+    candidates.push(expanded)
+  }
+  return [...new Set(candidates)]
 }
 
 /** 读仓库里的清单；文件不存在时给一个空壳（首次打包用） */
@@ -194,6 +259,9 @@ export function serializeManifest(manifest) {
     releasedAt: manifest.releasedAt,
     notes: manifest.notes,
     releaseUrl: manifest.releaseUrl ?? RELEASES_PAGE,
+    ...(Array.isArray(manifest.downloadMirrors) && manifest.downloadMirrors.length > 0
+      ? { downloadMirrors: [...manifest.downloadMirrors] }
+      : {}),
     assets: [...manifest.assets]
       .sort((a, b) => (a.flavor === b.flavor ? a.file.localeCompare(b.file) : a.flavor.localeCompare(b.flavor)))
       .map((asset) => ({
@@ -203,6 +271,7 @@ export function serializeManifest(manifest) {
         size: asset.size,
         sha256: asset.sha256,
         url: asset.url,
+        ...(Array.isArray(asset.mirrors) && asset.mirrors.length > 0 ? { mirrors: [...asset.mirrors] } : {}),
       })),
   }
   return `${JSON.stringify(data, null, 2)}\n`
@@ -269,7 +338,15 @@ export function upsertManifest(manifest, entry) {
   }
 
   return {
-    manifest: { schema: 1, latest, releasedAt, notes, releaseUrl: manifest.releaseUrl ?? RELEASES_PAGE, assets },
+    manifest: {
+      schema: 1,
+      latest,
+      releasedAt,
+      notes,
+      releaseUrl: manifest.releaseUrl ?? RELEASES_PAGE,
+      downloadMirrors: Array.isArray(manifest.downloadMirrors) ? [...manifest.downloadMirrors] : [],
+      assets,
+    },
     changed,
     notesMissing,
   }
@@ -351,6 +428,7 @@ export async function checkForUpdate({
 
       const delta = compareVersions(manifest.latest, localVersion)
       const asset = pickAsset(manifest, localFlavor)
+      const incrementalAsset = pickIncrementalAsset(manifest)
       return {
         ...base,
         status: delta > 0 ? 'available' : delta < 0 ? 'ahead' : 'up-to-date',
@@ -358,7 +436,9 @@ export async function checkForUpdate({
         releasedAt: manifest.releasedAt,
         notes: manifest.notes,
         releaseUrl: manifest.releaseUrl,
+        downloadMirrors: manifest.downloadMirrors ?? [],
         asset,
+        incrementalAsset,
         assetMissingForFlavor: delta > 0 && localFlavor !== null && asset === null,
         source,
       }

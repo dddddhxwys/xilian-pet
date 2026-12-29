@@ -51,25 +51,29 @@ function makeKey(source, sessionId) {
  * @param {object} [opts]
  * @param {(frame:object)=>void} [opts.onFrame]        聚合后的桌宠状态/活动帧（推给 Live2D）
  * @param {(menuData:object)=>void} [opts.onMenuChange] 多源数据变化回调（菜单开着时实时刷新）
+ * @param {()=>Promise<object|null>} [opts.loadDshSnapshot] 从 DSH 读取完整会话列表
  * @param {()=>number} [opts.now]                      时间函数（测试可注入）
  * @param {number} [opts.staleRunningMs]               非 DSH 来源多久无更新自动降回 idle（默认 90s）
  * @param {number} [opts.codexRunningMs]               Codex 两次写日志之间允许的静默时间
+ * @param {number} [opts.agyRunningMs]                 AGY 两次写 transcript 之间允许的静默时间
  * @param {number} [opts.doneDecayMs]                  非 DSH 的 done 态在全局状态保留多久（默认 45s）
  */
 export function createPetHub({
   onFrame = () => {},
   onMenuChange = () => {},
+  loadDshSnapshot = null,
   onUrgentChange = () => {},
   now = () => Date.now(),
   staleRunningMs = 90_000,
   codexRunningMs = staleRunningMs,
+  agyRunningMs = staleRunningMs,
   doneDecayMs = 45_000,
 } = {}) {
-  /** @type {Map<string, {id:string, name:string, online:boolean, reconnecting:boolean, detail:string, updatedAt:number}>} */
+  /** @type {Map<string, {id:string, name:string, enabled:boolean, online:boolean, reconnecting:boolean, detail:string, updatedAt:number}>} */
   const sourceStatus = new Map([
-    ['dsh', { id: 'dsh', name: 'DSH', online: false, reconnecting: false, detail: 'DSH · 未连接', updatedAt: 0 }],
-    ['agy', { id: 'agy', name: 'AGY', online: false, reconnecting: false, detail: 'Antigravity · 等待活动', updatedAt: 0 }],
-    ['codex', { id: 'codex', name: 'Codex', online: false, reconnecting: false, detail: 'Codex · 等待活动', updatedAt: 0 }],
+    ['dsh', { id: 'dsh', name: 'DSH', enabled: true, online: false, reconnecting: false, detail: 'DSH · 未连接', updatedAt: 0 }],
+    ['agy', { id: 'agy', name: 'AGY', enabled: true, online: false, reconnecting: false, detail: 'Antigravity · 等待活动', updatedAt: 0 }],
+    ['codex', { id: 'codex', name: 'Codex', enabled: true, online: false, reconnecting: false, detail: 'Codex · 等待活动', updatedAt: 0 }],
   ])
 
   /** @type {Map<string, {source:string, sessionId:string, parentThreadId?:string, title:string, state:string, activity:string, lastActivityAt:number, updatedAt:number}>} */
@@ -82,6 +86,9 @@ export function createPetHub({
   let dshTokens = null
   let dshAggregate = null
   let dshLink = { connected: false }
+  let dshRefresh = null
+  let dshDirty = false
+  let dshVersion = 0
   let lastGlobalState = 'idle'
   let lastEmittedActivity = ''
 
@@ -92,6 +99,7 @@ export function createPetHub({
       entry = {
         id: clean,
         name: sourceDisplayName(clean),
+        enabled: true,
         online: true,
         reconnecting: false,
         detail: `${sourceDisplayName(clean)} · 已连接`,
@@ -103,23 +111,94 @@ export function createPetHub({
   }
 
   /**
+   * 启用或停用某个来源。停用后该来源不再出现在菜单来源栏中，且会清空其残留会话与待处理项。
+   */
+  function setSourceEnabled(sourceId, enabled) {
+    const entry = ensureSource(sourceId)
+    const nextEnabled = Boolean(enabled)
+    if (entry.enabled === nextEnabled) return
+    entry.enabled = nextEnabled
+    entry.updatedAt = now()
+    if (!nextEnabled) {
+      entry.online = false
+      entry.reconnecting = false
+      for (const [key, item] of sessions.entries()) {
+        if (item.source === entry.id) sessions.delete(key)
+      }
+      for (const [key, u] of urgents.entries()) {
+        if (u.source === entry.id) {
+          urgents.delete(key)
+          onUrgentChange({ action: 'remove', urgent: u })
+        }
+      }
+      for (const [key, c] of collabs.entries()) {
+        if ((c.orchestrator || '').toLowerCase() === entry.id) collabs.delete(key)
+      }
+      if (entry.id === 'dsh') {
+        dshAggregate = null
+        dshTokens = null
+        invalidateDshRefresh()
+      }
+    }
+    emitUpdates(null)
+  }
+
+  /**
    * 更新某个来源的连通状态。
    */
   function setSourceStatus(sourceId, patch = {}) {
     const entry = ensureSource(sourceId)
+    if (typeof patch.enabled === 'boolean') {
+      setSourceEnabled(sourceId, patch.enabled)
+      if (!patch.enabled) return
+    }
+    if (!entry.enabled) return
     if (typeof patch.online === 'boolean') entry.online = patch.online
     if (typeof patch.reconnecting === 'boolean') entry.reconnecting = patch.reconnecting
     if (typeof patch.detail === 'string') entry.detail = patch.detail
     if (typeof patch.name === 'string' && patch.name !== '') entry.name = patch.name
     entry.updatedAt = now()
-    if (sourceId === 'dsh' && patch.link) dshLink = patch.link
+    if (sourceId === 'dsh') {
+      if (patch.link) dshLink = patch.link
+      if (patch.online === false) invalidateDshRefresh()
+    }
     emitUpdates(null)
+  }
+
+  function invalidateDshRefresh() {
+    dshVersion++
+    dshDirty = false
+  }
+
+  // DSH 的 state 是整体状态，primarySessionId 只表示最近活跃。并行会话增减时
+  // state 和 seq 可能完全不变，必须从 /state 确认会话列表，才能准确更新气泡角标。
+  function refreshDshSnapshot() {
+    if (!loadDshSnapshot) return
+    dshDirty = true
+    if (dshRefresh) return dshRefresh
+    // 同一批 SSE 帧只读一次。请求途中又来状态帧时丢弃旧结果，串行补读最新值。
+    dshRefresh = Promise.resolve().then(async () => {
+      try {
+        while (dshDirty) {
+          dshDirty = false
+          const version = dshVersion
+          const snapshot = await loadDshSnapshot().catch(() => null)
+          if (version !== dshVersion || dshDirty || !Array.isArray(snapshot?.sessions)) continue
+          syncDshSnapshot(snapshot)
+        }
+      } finally {
+        dshRefresh = null
+      }
+    })
+    return dshRefresh
   }
 
   /**
    * 同步 DSH 的全量会话快照（来自 /state 或 SSE）。
    */
   function syncDshSnapshot({ sessions: dshList = [], tokens = null, link = null, state = null } = {}) {
+    if (sourceStatus.get('dsh')?.enabled === false) return
+    invalidateDshRefresh()
     const ts = now()
     dshAggregate = VALID_STATES.has(state) ? state : null
     if (tokens !== undefined) dshTokens = tokens
@@ -154,24 +233,29 @@ export function createPetHub({
   }
 
   function syncDshFrame(frame, link) {
-    if (frame.type === 'snapshot') {
-      syncDshSnapshot({ ...frame, sessions: Array.isArray(frame.sessions) ? frame.sessions : [], link })
-    } else if (frame.type === 'state' && frame.sessionId) {
-      ingestEvent({ ...frame, source: 'dsh' })
-    } else if (frame.type === 'state') {
-      // reducer.evaluate 发的是全局状态，无 sessionId。它比快照里的旧会话状态新。
-      dshAggregate = normalizeState(frame.state)
-      if (frame.tokens !== undefined) dshTokens = frame.tokens
-      lastGlobalState = computeGlobalState() // 本帧由主进程直接转发，不再重复推送
-    } else {
-      return frame
+    if (frame.type !== 'snapshot' && frame.type !== 'state') return frame
+    if (sourceStatus.get('dsh')?.enabled !== false) {
+      if (frame.type === 'snapshot') {
+        syncDshSnapshot({ ...frame, sessions: Array.isArray(frame.sessions) ? frame.sessions : [], link })
+      } else if (frame.sessionId) {
+        invalidateDshRefresh()
+        ingestEvent({ ...frame, source: 'dsh' })
+      } else {
+        // reducer.evaluate 发的是全局状态，无 sessionId。它比快照里的旧会话状态新。
+        dshAggregate = normalizeState(frame.state)
+        if (frame.tokens !== undefined) dshTokens = frame.tokens
+        lastGlobalState = computeGlobalState() // 本帧由主进程直接转发，不再重复推送
+        refreshDshSnapshot()
+      }
     }
     return getRendererFrame(frame)
   }
 
   function isExpired(source, state, age) {
     if (source === 'dsh') return false
-    if (state === 'running') return age > (source === 'codex' ? codexRunningMs : staleRunningMs)
+    if (state === 'running') {
+      return age > (source === 'codex' ? codexRunningMs : source === 'agy' ? agyRunningMs : staleRunningMs)
+    }
     return state === 'done' && age > doneDecayMs
   }
 
@@ -183,6 +267,7 @@ export function createPetHub({
 
     const ts = Number.isFinite(ev.timestamp) ? ev.timestamp : now()
     const src = ensureSource(source)
+    if (!src.enabled) return { ok: true, ignored: true, state: lastGlobalState }
     src.online = true
     src.reconnecting = false
     if (typeof ev.sourceDetail === 'string' && ev.sourceDetail !== '') src.detail = ev.sourceDetail
@@ -339,6 +424,7 @@ export function createPetHub({
   function getSourcesList() {
     const out = []
     for (const src of sourceStatus.values()) {
+      if (!src.enabled) continue
       let hasUrgent = false
       let runningCount = 0
       let urgentCount = 0
@@ -401,8 +487,10 @@ export function createPetHub({
   }
 
   return {
+    setSourceEnabled,
     setSourceStatus,
     syncDshSnapshot,
+    refreshDshSnapshot,
     syncDshFrame,
     getRendererFrame,
     ingestEvent,

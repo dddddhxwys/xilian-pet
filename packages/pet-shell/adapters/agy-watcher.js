@@ -157,6 +157,16 @@ export function parseAgyLine(line, ctx = {}) {
         timestamp,
       }
     }
+    if (obj.status !== 'DONE' || (typeof obj.thinking === 'string' && obj.thinking.trim() !== '')) {
+      return {
+        source: 'agy',
+        sessionId,
+        title: ctx.title,
+        state: 'running',
+        activity: '思考中…',
+        timestamp,
+      }
+    }
     return null
   }
 
@@ -198,56 +208,57 @@ function readFirstTitle(filePath) {
   }
 }
 
-function readIncrementalLines(filePath, prevOffset, maxTailBytes = 64 * 1024) {
-  let stat
-  try {
-    stat = fs.statSync(filePath)
-  } catch {
-    return { offset: prevOffset, lines: [], mtimeMs: 0 }
-  }
-  const size = stat.size
-  if (size <= prevOffset) return { offset: size, lines: [], mtimeMs: stat.mtimeMs }
+const TAIL_BYTES = 64 * 1024
+const MAX_TAIL_BYTES = 512 * 1024
+// 旧文件也可能仍在写（Windows 写句柄未关时 mtime 会停滞）。首次分批检查尾部，限制主线程单轮同步 IO。
+const COLD_PROBES_PER_TICK = 16
 
-  let start = prevOffset
-  let dropFirstPartial = false
-  if (prevOffset === 0 && size > maxTailBytes) {
-    start = size - maxTailBytes
-    dropFirstPartial = true
+/** 从目录扫描时的大小读到最后一个完整换行。短读或打开失败留待下一轮重试。 */
+function readIncrementalLines(filePath, prevOffset, size) {
+  if (!size) return { offset: 0, lines: [] }
+
+  const readWindow = (tailBytes) => {
+    const start = prevOffset || Math.max(0, size - tailBytes - 1)
+    let fd
+    try {
+      fd = fs.openSync(filePath, 'r')
+      const len = size - start
+      const buf = Buffer.allocUnsafe(len)
+      if (fs.readSync(fd, buf, 0, len, start) !== len) return null
+      // 在原始字节上找边界，末行可能只写了半个 UTF-8 字符，不能直接跳到 size。
+      const end = buf.lastIndexOf(0x0a) + 1
+      if (!end) return { offset: prevOffset, lines: [], truncatedSingleLine: !prevOffset && start > 0 }
+      const first = !prevOffset && start > 0 ? buf.indexOf(0x0a) + 1 : 0
+      if (!prevOffset && start > 0 && first >= end) {
+        return { offset: start + end, lines: [], truncatedSingleLine: true }
+      }
+      return {
+        offset: start + end,
+        lines: buf.toString('utf8', first, end).split(/\r?\n/),
+        truncatedSingleLine: false,
+      }
+    } catch {
+      return null
+    } finally {
+      if (fd !== undefined) {
+        try {
+          fs.closeSync(fd)
+        } catch {}
+      }
+    }
   }
 
-  let fd
-  try {
-    fd = fs.openSync(filePath, 'r')
-    const len = size - start
-    const buf = Buffer.alloc(len)
-    const bytesRead = fs.readSync(fd, buf, 0, len, start)
-    let text = buf.subarray(0, bytesRead).toString('utf8')
-    if (dropFirstPartial) {
-      const idx = text.indexOf('\n')
-      text = idx >= 0 ? text.slice(idx + 1) : ''
-    }
-    const lastNl = text.lastIndexOf('\n')
-    if (lastNl < 0) return { offset: prevOffset, lines: [], mtimeMs: stat.mtimeMs }
-    const complete = text.slice(0, lastNl)
-    const consumedBytes = Buffer.byteLength(text.slice(0, lastNl + 1), 'utf8')
-    const nextOffset = dropFirstPartial ? size : start + consumedBytes
-    return {
-      offset: nextOffset,
-      lines: complete.split(/\r?\n/).filter((l) => l.trim() !== ''),
-      mtimeMs: stat.mtimeMs,
-    }
-  } catch {
-    return { offset: prevOffset, lines: [], mtimeMs: stat.mtimeMs }
-  } finally {
-    if (fd !== undefined) {
-      try {
-        fs.closeSync(fd)
-      } catch {}
-    }
+  let batch = readWindow(TAIL_BYTES)
+  if (batch?.truncatedSingleLine && !prevOffset && size > TAIL_BYTES) {
+    // 冷启动遇到单行超过 64KB 的大工具输出时，扩大一次窗口到 512KB 兜底读出完整末行
+    const wider = readWindow(MAX_TAIL_BYTES)
+    if (wider) batch = wider
   }
+  return batch ? { offset: batch.offset, lines: batch.lines } : null
 }
 
-function findRecentTranscripts(brainDir, recentWindowMs, nowMs) {
+/** 列出所有脑区对话的 transcript.jsonl，保留文件大小供增量比较（不再靠 mtime 过滤或截断前 6 个）。 */
+function listTranscriptFiles(brainDir) {
   const results = []
   let entries
   try {
@@ -260,12 +271,12 @@ function findRecentTranscripts(brainDir, recentWindowMs, nowMs) {
     const transcript = path.join(brainDir, e.name, '.system_generated', 'logs', 'transcript.jsonl')
     try {
       const st = fs.statSync(transcript)
-      if (nowMs - st.mtimeMs <= recentWindowMs) {
-        results.push({ convId: e.name, path: transcript, mtimeMs: st.mtimeMs })
+      if (st.isFile()) {
+        results.push({ convId: e.name, path: transcript, mtimeMs: st.mtimeMs, size: st.size })
       }
     } catch {}
   }
-  return results.sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, 6)
+  return results.sort((a, b) => b.mtimeMs - a.mtimeMs)
 }
 
 /**
@@ -280,63 +291,80 @@ export function createAgyWatcher({
   log = () => {},
   now = () => Date.now(),
 } = {}) {
-  /** @type {Map<string, {offset: number, sessionId: string, title: string}>} */
+  /** @type {Map<string, {size: number, offset: number|null, activeAt: number, sessionId: string, title?: string}>} */
   const tracked = new Map()
   let timer = null
-  let lastOnline = null
+  let lastCount = null
 
   function tick() {
-    const exists = fs.existsSync(brainDir)
-    if (!exists) {
-      if (lastOnline !== false) {
-        lastOnline = false
-        onStatus({ online: false, detail: 'Antigravity · 未检测到本地脑区目录' })
-      }
-      return
+    const time = now()
+    const cutoff = time - recentWindowMs
+    const files = listTranscriptFiles(brainDir)
+    const present = new Set(files.map((f) => f.path))
+    for (const file of tracked.keys()) {
+      if (!present.has(file)) tracked.delete(file)
     }
 
-    const recent = findRecentTranscripts(brainDir, recentWindowMs, now())
-    const isOnline = recent.length > 0
-    if (lastOnline !== isOnline) {
-      lastOnline = isOnline
-      onStatus({
-        online: isOnline,
-        detail: isOnline ? `Antigravity · 本地对话观测中（${recent.length} 个近期对话）` : 'Antigravity · 暂无近期活动',
-      })
-    }
-
-    for (const item of recent) {
+    let coldBudget = COLD_PROBES_PER_TICK
+    for (const item of files) {
       let state = tracked.get(item.path)
-      if (state === undefined) {
-        const title = readFirstTitle(item.path) || `AGY · ${item.convId.slice(0, 8)}`
-        state = {
-          offset: 0,
-          sessionId: item.convId,
-          title,
-        }
+      if (!state || item.size < state.size) {
+        state = { size: item.size, offset: null, activeAt: item.mtimeMs, sessionId: item.convId }
         tracked.set(item.path, state)
       }
+      const grew = item.size > state.size
+      if (!grew && state.offset !== null) continue
+      if (!grew && item.mtimeMs < cutoff) {
+        if (coldBudget <= 0) continue
+        coldBudget--
+      }
 
-      const { offset, lines } = readIncrementalLines(item.path, state.offset)
-      state.offset = offset
-      if (lines.length === 0) continue
+      const batch = readIncrementalLines(item.path, state.offset ?? 0, item.size)
+      if (!batch) continue
+      state.size = item.size
+      state.offset = batch.offset
+      if (grew) state.activeAt = time
+      if (!batch.lines.length) continue
+
+      if (!state.title) {
+        state.title = readFirstTitle(item.path) || `AGY · ${item.convId.slice(0, 8)}`
+      }
 
       let latestEvent = null
-      for (const line of lines) {
+      for (const line of batch.lines) {
         const parsed = parseAgyLine(line, state)
         if (!parsed) continue
         if (parsed.title && state.title.startsWith('AGY · ')) state.title = parsed.title
         latestEvent = parsed
       }
 
-      if (latestEvent) {
-        onEvent({
-          ...latestEvent,
-          sessionId: state.sessionId,
-          title: state.title,
-          sourceDetail: 'Antigravity · 本地对话观测中',
-        })
-      }
+      if (!latestEvent) continue
+      // 冷启动以日志内事件时间为准，避免陈年旧对话因被扫描而复活。
+      const timestamp = latestEvent.timestamp ?? state.activeAt
+      state.activeAt = Math.max(state.activeAt, timestamp)
+      if (timestamp < cutoff) continue
+      onEvent({
+        ...latestEvent,
+        sessionId: state.sessionId,
+        title: state.title,
+        timestamp,
+        sourceDetail: 'Antigravity · 本地对话观测中',
+      })
+    }
+
+    let count = 0
+    for (const state of tracked.values()) {
+      if (state.activeAt >= cutoff) count++
+    }
+    if (!fs.existsSync(brainDir)) count = -1
+    if (lastCount !== count) {
+      lastCount = count
+      onStatus({
+        online: count > 0,
+        detail: count < 0 ? 'Antigravity · 未检测到本地脑区目录'
+          : count === 0 ? 'Antigravity · 暂无近期活动'
+          : `Antigravity · 本地对话观测中（${count} 个近期对话）`,
+      })
     }
   }
 

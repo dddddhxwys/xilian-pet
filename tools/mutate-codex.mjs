@@ -20,7 +20,7 @@ const mutations = [
   ['长首行丢失线程 id', 'watcher', 'firstLine.match(/"id"', 'firstLine.match(/"session_id"'],
   ['结束写回父任务', 'watcher', '(ctx.parentThreadId && ctx.sessionId)', 'false'],
   ['子任务完成抢占动作', 'hub', "s.source === 'codex' && s.state === 'done'", 'false'],
-  ['长思考 90 秒就过期', 'hub', 'codexRunningMs : staleRunningMs', 'staleRunningMs : staleRunningMs'],
+  ['长思考 90 秒就过期', 'hub', "codexRunningMs : source === 'agy'", "staleRunningMs : source === 'agy'"],
   ['永不过期', 'hub', 'age > (source', 'false && age > (source'],
   ['DSH 空闲覆盖工作状态', 'hub', 'return getRendererFrame(frame)', 'return frame'],
   ['忽略最新 DSH 整体状态', 'hub', 'dshAggregate = normalizeState(frame.state)', 'dshAggregate = null'],

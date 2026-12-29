@@ -147,6 +147,7 @@ body {
 }
 
 .m-icon-btn {
+  position: relative;
   width: 24px;
   height: 24px;
   flex: none;
@@ -160,6 +161,18 @@ body {
   place-items: center;
   cursor: pointer;
   transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.m-icon-btn.has-update::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--xl-accent);
+  box-shadow: 0 0 0 1.5px var(--xl-white);
 }
 
 .m-icon-btn:hover {
@@ -253,6 +266,12 @@ body {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+/* 子块绝不可在 flex 列容器里被压扁：特别是带 overflow:hidden 的 .session-list，
+   一旦被 flex-shrink:1 压缩，scrollHeight 会被吞成 clientHeight，导致窗口不自动增高且无法滚动 */
+.m-body > * {
+  flex-shrink: 0;
 }
 
 .m-body::-webkit-scrollbar {
@@ -468,6 +487,7 @@ body {
 .session-list {
   display: flex;
   flex-direction: column;
+  flex-shrink: 0;
   border: 1px solid var(--xl-line);
   border-radius: 8px;
   background: rgba(255, 255, 255, 0.88);
@@ -477,6 +497,7 @@ body {
 .session-row {
   position: relative;
   display: flex;
+  flex-shrink: 0;
   align-items: flex-start;
   justify-content: space-between;
   gap: 8px;
@@ -648,21 +669,6 @@ body {
 .ctx-right b {
   font-weight: 600;
   color: var(--xl-text);
-}
-
-.ctx-bar {
-  height: 2px;
-  width: 100%;
-  background: var(--xl-line);
-  border-radius: 1px;
-  overflow: hidden;
-}
-
-.ctx-bar i {
-  display: block;
-  height: 100%;
-  background: var(--xl-grad-accent);
-  transition: width 220ms ease;
 }
 
 /* 轻量操作回馈条 */

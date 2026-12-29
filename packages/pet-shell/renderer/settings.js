@@ -3,6 +3,12 @@
 const api = window.xilianSettings
 
 const versionEl = document.getElementById('version')
+const systemTabDotEl = document.getElementById('systemTabDot')
+const updateSubEl = document.getElementById('updateSub')
+const updateBtnEl = document.getElementById('updateBtn')
+const releaseBtnEl = document.getElementById('releaseBtn')
+const updateProgressEl = document.getElementById('updateProgress')
+const updateProgressFillEl = document.getElementById('updateProgressFill')
 const scaleEl = document.getElementById('scale')
 const scaleValEl = document.getElementById('scaleVal')
 const opacityEl = document.getElementById('opacity')
@@ -11,6 +17,7 @@ const mirrorEl = document.getElementById('mirror')
 const mirrorRowEl = document.getElementById('mirrorRow')
 const mirrorHintEl = document.getElementById('mirrorHint')
 const autoFaceEl = document.getElementById('autoFace')
+const gazeFollowEl = document.getElementById('gazeFollow')
 const clickInteractionEl = document.getElementById('clickInteraction')
 const bubbleTipEl = document.getElementById('bubbleTip')
 const agentBubbleEl = document.getElementById('agentBubble')
@@ -32,6 +39,81 @@ const fmtScale = (value) => `${Number(value).toFixed(2)}×`
 const fmtPercent = (value) => `${Math.round(Number(value) * 100)}%`
 
 let latestSources = { dsh: true, agy: true, codex: true }
+let latestUpdate = null
+
+/** 渲染版本与更新行（以及「联动与系统」Tab 小红点） */
+function paintUpdate(u) {
+  if (!u || typeof u !== 'object') return
+  latestUpdate = u
+  const hasNew = u.status === 'available'
+  if (systemTabDotEl) systemTabDotEl.hidden = !hasNew
+
+  if (updateProgressEl && updateProgressFillEl) {
+    const showBar = u.status === 'downloading' || u.status === 'staging' || u.status === 'applying'
+    updateProgressEl.hidden = !showBar
+    if (showBar) {
+      const pct = typeof u.progress === 'number' ? Math.max(4, Math.min(100, u.progress)) : 35
+      updateProgressFillEl.style.width = `${pct}%`
+    }
+  }
+
+  let sub = '点击检查是否有新版本'
+  let subTitle = ''
+  let btnText = '检查更新'
+  let btnDisabled = false
+  let btnAccent = false
+  let showRelease = false
+
+  if (u.status === 'checking') {
+    sub = '正在检查更新…'
+    btnText = '检查中'
+    btnDisabled = true
+  } else if (u.status === 'downloading' || u.status === 'staging' || u.status === 'applying') {
+    sub = u.progressText || '正在准备更新…'
+    btnText = u.status === 'applying' ? '重启中' : '更新中'
+    btnDisabled = true
+  } else if (u.status === 'available') {
+    sub = u.canAutoUpdate
+      ? `发现新版本 v${u.latestVersion}${u.notes ? ` · ${u.notes}` : ''}`
+      : `发现 v${u.latestVersion}（${u.blockReason ?? '请手动下载'}）`
+    subTitle = u.notes || sub
+    btnText = u.canAutoUpdate ? '立即更新' : '重新检查'
+    btnAccent = u.canAutoUpdate
+    showRelease = true
+  } else if (u.status === 'up-to-date') {
+    sub = `已是最新（v${u.latestVersion ?? u.localVersion}）`
+  } else if (u.status === 'ahead') {
+    sub = `本地版本高于线上（线上 v${u.latestVersion}）`
+  } else if (u.status === 'failed') {
+    sub = `更新未完成：${u.error ?? '网络异常'}`
+    subTitle = sub
+    btnText = '重试'
+    showRelease = true
+  } else if (u.lastResult) {
+    if (u.lastResult.ok) {
+      sub = u.lastResult.pluginChanged
+        ? `已更新至 v${u.lastResult.toVersion} · 含插件改动，重启 DSH 生效`
+        : `已更新至 v${u.lastResult.toVersion}`
+    } else {
+      sub = `上次更新已回滚：${u.lastResult.error ?? '未知原因'}`
+      showRelease = true
+    }
+    subTitle = sub
+  }
+
+  if (updateSubEl) {
+    updateSubEl.textContent = sub
+    updateSubEl.title = subTitle || sub
+  }
+  if (updateBtnEl) {
+    updateBtnEl.textContent = btnText
+    updateBtnEl.disabled = btnDisabled
+    updateBtnEl.classList.toggle('accent', btnAccent)
+  }
+  if (releaseBtnEl) {
+    releaseBtnEl.hidden = !showRelease
+  }
+}
 
 // ── 顶部细线 Tab 切换 ───────────────────────────────────────────────
 for (const tabBtn of document.querySelectorAll('.s-tab')) {
@@ -111,13 +193,14 @@ function syncRelations() {
 function paint(state) {
   if (!state) return
   versionEl.textContent = `v${state.appVersion}`
-  const { scale = 1, opacity = 1, mirror = false, autoFace = true } = state.settings?.appearance ?? {}
+  const { scale = 1, opacity = 1, mirror = false, autoFace = true, gazeFollow = true } = state.settings?.appearance ?? {}
   scaleEl.value = String(scale)
   scaleValEl.textContent = fmtScale(scale)
   opacityEl.value = String(opacity)
   opacityValEl.textContent = fmtPercent(opacity)
   mirrorEl.checked = mirror === true
   autoFaceEl.checked = autoFace === true
+  if (gazeFollowEl) gazeFollowEl.checked = gazeFollow === true
 
   const {
     clickInteraction = true,
@@ -154,6 +237,7 @@ function paint(state) {
   }
 
   syncRelations()
+  if (state.update) paintUpdate(state.update)
 }
 
 /** 底部提示条，1.6s 后恢复原文 */
@@ -206,11 +290,16 @@ wireToggle(mirrorEl, 'appearance', 'mirror', () => flashNote(mirrorEl.checked ? 
 wireToggle(autoFaceEl, 'appearance', 'autoFace', () =>
   flashNote(autoFaceEl.checked ? '自动朝向已开启（已接管左右翻转）' : '自动朝向已关闭（可手动翻转）'),
 )
+if (gazeFollowEl) {
+  wireToggle(gazeFollowEl, 'appearance', 'gazeFollow', () =>
+    flashNote(gazeFollowEl.checked ? '视线追踪已开启（眼神 + 轻微转头）' : '视线追踪已关闭'),
+  )
+}
 wireToggle(clickInteractionEl, 'behavior', 'clickInteraction', () =>
   flashNote(clickInteractionEl.checked ? '点击互动已开启' : '点击互动已关闭'),
 )
 wireToggle(bubbleTipEl, 'behavior', 'bubble', () =>
-  flashNote(bubbleTipEl.checked ? '头顶台词气泡已开启' : '头顶台词气泡已关闭'),
+  flashNote(bubbleTipEl.checked ? '侧边台词气泡已开启' : '侧边台词气泡已关闭'),
 )
 wireToggle(agentBubbleEl, 'behavior', 'agentBubble', () =>
   flashNote(agentBubbleEl.checked ? '侧边智能体图标已开启' : '侧边智能体图标已关闭'),
@@ -262,6 +351,30 @@ centerPetEl?.addEventListener('click', () => {
   api.centerPet?.()
   flashNote('已将昔涟移回当前屏幕中央')
 })
+
+// ── 检查更新 / 一键增量更新 / 发布页 ────────────────────────────────
+updateBtnEl?.addEventListener('click', async () => {
+  try {
+    if (latestUpdate?.status === 'available' && latestUpdate.canAutoUpdate) {
+      flashNote('开始下载增量更新包…')
+      const next = await api.applyUpdate?.()
+      if (next) paintUpdate(next)
+    } else {
+      api.dismissUpdateResult?.()
+      const next = await api.checkUpdate?.()
+      if (next) paintUpdate(next)
+    }
+  } catch (error) {
+    flashNote(`更新操作失败：${error?.message ?? error}`)
+  }
+})
+
+releaseBtnEl?.addEventListener('click', () => {
+  api.openRelease?.()
+  flashNote('已在浏览器打开发布页')
+})
+
+api.onUpdateState?.((uState) => paintUpdate(uState))
 
 document.getElementById('reset').addEventListener('click', async () => {
   try {

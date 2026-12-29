@@ -1,6 +1,9 @@
 /**
- * 桌宠侧边「正在工作的 Agent」图标气泡渲染端。
- * 使用内联矢量 SVG 展示当前运行中的 Agent 对应图标，并向主进程回报气泡实际宽高。
+ * 桌宠侧边「合一星笺」一体化琉璃呼吸气泡渲染端。
+ * 统一承载「运行中 Agent 原版图标」与「昔涟轻声台词（15px 灵动小羽毛笔）」：
+ *  - 仅有 Agent 运行：显示图标（单 Agent 配 3 颗起伏思考波浪点）
+ *  - 同时有台词：同一个水泡舒展显示「图标 | 羽毛笔 + 台词」
+ *  - 仅有台词：显示「羽毛笔 + 台词」
  */
 
 const api = window.xilianAgentBubble
@@ -8,12 +11,15 @@ const bubbleEl = document.getElementById('agentBubble')
 const iconsEl = document.getElementById('abIcons')
 const thinkDotsEl = document.getElementById('abThinkDots')
 const overflowEl = document.getElementById('abOverflow')
+const dividerEl = document.getElementById('abDivider')
+const talkEl = document.getElementById('abTalk')
+const quillEl = document.getElementById('abQuill')
+const talkTextEl = document.getElementById('abTalkText')
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 
-/** 各 Agent 的静态矢量图标定义（纯几何 path/circle，无用户输入） */
+/** 各 Agent 的回退静态矢量图标（仅在本机未能提取原版应用图标时使用） */
 const ICON_SPECS = {
-  // DeepSeek Harness（鲸鱼剪影）
   dsh: [
     {
       tag: 'path',
@@ -27,7 +33,6 @@ const ICON_SPECS = {
     },
     { tag: 'circle', cx: '14.6', cy: '10.6', r: '1.05', fill: '#eef3ff' },
   ],
-  // Antigravity（上升悬浮的 A 形星弧）
   agy: [
     {
       tag: 'path',
@@ -39,7 +44,6 @@ const ICON_SPECS = {
     },
     { tag: 'circle', cx: '12', cy: '11.2', r: '1.8', fill: 'currentColor' },
   ],
-  // OpenAI Codex（六瓣交织几何结）
   codex: [
     {
       tag: 'path',
@@ -58,7 +62,6 @@ const ICON_SPECS = {
       'stroke-linejoin': 'round',
     },
   ],
-  // Claude（暖橙放射星芒）
   claude: [
     {
       tag: 'path',
@@ -69,7 +72,6 @@ const ICON_SPECS = {
       'stroke-linecap': 'round',
     },
   ],
-  // 通用外部 Agent（四芒星）
   generic: [
     {
       tag: 'path',
@@ -112,6 +114,7 @@ function reportSize() {
 function render(payload) {
   if (!bubbleEl || !iconsEl) return
   const view = payload?.view
+  const talk = payload?.talk
   const side = payload?.side === 'left' ? 'left' : 'right'
   bubbleEl.dataset.side = side
 
@@ -120,59 +123,89 @@ function render(payload) {
     bubbleEl.style.opacity = String(opacity)
   }
 
-  const agents = Array.isArray(view?.agents) ? view.agents : []
-  if (!view || !view.visible || agents.length === 0) {
+  const agents = view?.visible && Array.isArray(view?.agents) ? view.agents : []
+  const hasAgents = agents.length > 0
+  const talkText = typeof talk?.text === 'string' ? talk.text.replace(/\s+/g, ' ').trim() : ''
+  const hasTalk = talkText !== ''
+
+  if (!hasAgents && !hasTalk) {
     bubbleEl.hidden = true
+    iconsEl.hidden = true
     iconsEl.replaceChildren()
     if (thinkDotsEl) thinkDotsEl.hidden = true
     if (overflowEl) overflowEl.hidden = true
+    if (dividerEl) dividerEl.hidden = true
+    if (talkEl) talkEl.hidden = true
     lastSizeKey = ''
     return
   }
 
   bubbleEl.hidden = false
 
-  const fragment = document.createDocumentFragment()
-  for (const agent of agents) {
-    const slot = document.createElement('span')
-    slot.className = 'ab-slot'
-    slot.dataset.icon = agent.iconKey || 'generic'
-    slot.setAttribute('aria-label', agent.sourceLabel || 'Agent')
+  // 1. Agent 图标区
+  if (hasAgents) {
+    iconsEl.hidden = false
+    const fragment = document.createDocumentFragment()
+    for (const agent of agents) {
+      const slot = document.createElement('span')
+      slot.className = 'ab-slot'
+      slot.dataset.icon = agent.iconKey || 'generic'
+      slot.setAttribute('aria-label', agent.sourceLabel || 'Agent')
 
-    if (typeof agent.iconDataUrl === 'string' && agent.iconDataUrl.startsWith('data:image/')) {
-      slot.classList.add('has-app-icon')
-      const img = document.createElement('img')
-      img.className = 'ab-app-icon'
-      img.src = agent.iconDataUrl
-      img.alt = agent.sourceLabel || 'Agent'
-      img.draggable = false
-      slot.append(img)
-    } else {
-      slot.append(buildSvgIcon(agent.iconKey))
+      if (typeof agent.iconDataUrl === 'string' && agent.iconDataUrl.startsWith('data:image/')) {
+        slot.classList.add('has-app-icon')
+        const img = document.createElement('img')
+        img.className = 'ab-app-icon'
+        img.src = agent.iconDataUrl
+        img.alt = agent.sourceLabel || 'Agent'
+        img.draggable = false
+        slot.append(img)
+      } else {
+        slot.append(buildSvgIcon(agent.iconKey))
+      }
+
+      if (Number.isFinite(agent.count) && agent.count > 1) {
+        const badge = document.createElement('span')
+        badge.className = 'ab-badge'
+        badge.textContent = String(agent.count)
+        slot.append(badge)
+      }
+      fragment.append(slot)
     }
-
-    if (Number.isFinite(agent.count) && agent.count > 1) {
-      const badge = document.createElement('span')
-      badge.className = 'ab-badge'
-      badge.textContent = String(agent.count)
-      slot.append(badge)
-    }
-
-    fragment.append(slot)
+    iconsEl.replaceChildren(fragment)
+  } else {
+    iconsEl.hidden = true
+    iconsEl.replaceChildren()
   }
-  iconsEl.replaceChildren(fragment)
 
-  // 单 Agent 时展示三颗起伏思考波浪点，保持横向舒展比例与灵动感；多 Agent 时自动收起
+  // 2. 仅单 Agent 且无台词时展示 3 颗起伏思考波浪点（有台词时自动让位给台词区）
   if (thinkDotsEl) {
-    thinkDotsEl.hidden = !(agents.length === 1 && !(view.overflowCount > 0))
+    thinkDotsEl.hidden = !(hasAgents && !hasTalk && agents.length === 1 && !(view?.overflowCount > 0))
   }
 
   if (overflowEl) {
-    if (view.overflowCount > 0) {
+    if (hasAgents && view?.overflowCount > 0) {
       overflowEl.textContent = `+${view.overflowCount}`
       overflowEl.hidden = false
     } else {
       overflowEl.hidden = true
+    }
+  }
+
+  // 3. 图标与台词之间的樱粉细竖分隔线
+  if (dividerEl) {
+    dividerEl.hidden = !(hasAgents && hasTalk)
+  }
+
+  // 4. 台词区（15px 灵动小羽毛笔 + 轻声台词）
+  if (talkEl && talkTextEl) {
+    if (hasTalk) {
+      talkEl.hidden = false
+      if (quillEl) quillEl.hidden = talk?.quill !== true
+      talkTextEl.textContent = talkText
+    } else {
+      talkEl.hidden = true
+      talkTextEl.textContent = ''
     }
   }
 

@@ -44,6 +44,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
     opacity: 1, // 不透明度 0.3–1
     mirror: false, // 左右翻转（手动）
     autoFace: true, // 自动朝向：按鼠标左右方向翻（带防抖，实现见阶段 4）
+    gazeFollow: true, // 视线追踪：眼神 + 轻微转头跟随鼠标
   }),
   behavior: Object.freeze({
     clickInteraction: true, // 点击互动（脸/头顶/秋千）
@@ -102,6 +103,7 @@ export function normalizeSettings(raw) {
     out.appearance.opacity = clampNumber(app.opacity, OPACITY_MIN, OPACITY_MAX, out.appearance.opacity)
     out.appearance.mirror = boolOr(app.mirror, out.appearance.mirror)
     out.appearance.autoFace = boolOr(app.autoFace, out.appearance.autoFace)
+    out.appearance.gazeFollow = boolOr(app.gazeFollow, out.appearance.gazeFollow)
   }
 
   const beh = raw.behavior
@@ -145,6 +147,7 @@ export function serializeSettings(settings) {
           opacity: s.appearance.opacity,
           mirror: s.appearance.mirror,
           autoFace: s.appearance.autoFace,
+          gazeFollow: s.appearance.gazeFollow,
         },
         behavior: {
           clickInteraction: s.behavior.clickInteraction,
